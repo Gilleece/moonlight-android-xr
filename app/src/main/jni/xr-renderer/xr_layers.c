@@ -1397,6 +1397,100 @@ static void addSplashLayers(XrCtx* ctx, FrameLayers* layers, int64_t now) {
     pushLayer(ctx, layers, &layers->splashSheet);
 }
 
+// The submission goes in the log when the blend mode, the layer count or the
+// picture's own layers change, and no more often than this
+#define LAYERS_SAID_GAP_NS 2000000000LL
+
+static int isVideoLayer(const FrameLayers* layers, const XrCompositionLayerBaseHeader* layer) {
+    for (int eye = 0; eye < 2; eye++) {
+        if (layer == (const XrCompositionLayerBaseHeader*)&layers->video[eye]
+                || layer == (const XrCompositionLayerBaseHeader*)&layers->cylinder[eye]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Which eyes a quad or a cylinder goes to, or -1 for any other layer
+static int layerEyes(const XrCompositionLayerBaseHeader* layer) {
+    if (layer->type == XR_TYPE_COMPOSITION_LAYER_QUAD) {
+        return (int)((const XrCompositionLayerQuad*)layer)->eyeVisibility;
+    }
+    if (layer->type == XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR) {
+        return (int)((const XrCompositionLayerCylinderKHR*)layer)->eyeVisibility;
+    }
+    return -1;
+}
+
+static char eyeLetter(int eyes) {
+    switch (eyes) {
+        case XR_EYE_VISIBILITY_BOTH: return 'B';
+        case XR_EYE_VISIBILITY_LEFT: return 'L';
+        case XR_EYE_VISIBILITY_RIGHT: return 'R';
+        default: return '?';
+    }
+}
+
+// FNV-1a, four bytes at a time
+static uint32_t hashStep(uint32_t h, uint32_t v) {
+    for (int i = 0; i < 4; i++) {
+        h = (h ^ ((v >> (8 * i)) & 0xffu)) * 16777619u;
+    }
+    return h;
+}
+
+// What decides whether a submission is worth a line: the blend mode, the
+// count, and where the picture's layers sit and how they are set. The rest
+// come and go with every toast and hover, which the count already shows.
+static uint32_t layersSignature(const FrameLayers* layers, int alpha) {
+    uint32_t h = hashStep(2166136261u, (uint32_t)alpha);
+    h = hashStep(h, layers->count);
+    for (uint32_t i = 0; i < layers->count; i++) {
+        const XrCompositionLayerBaseHeader* layer = layers->order[i];
+        if (isVideoLayer(layers, layer)) {
+            h = hashStep(h, i);
+            h = hashStep(h, (uint32_t)layer->type);
+            h = hashStep(h, (uint32_t)layerEyes(layer));
+            h = hashStep(h, (uint32_t)layer->layerFlags);
+            h = hashStep(h, (uint32_t)(layer->layerFlags >> 32));
+        }
+    }
+    return h;
+}
+
+// The submission in one line: the blend mode, the count, then each layer's
+// type, with the eyes and flags of a quad or a cylinder and the flags of a
+// projection. Cut short with dots rather than overrun.
+static void describeLayers(const FrameLayers* layers, int alpha, char* out, size_t size) {
+    out[0] = '\0';
+    int n = snprintf(out, size, "layers %s %u:", alpha ? "alpha" : "opaque", layers->count);
+    size_t used = n > 0 ? (size_t)n : 0;
+    for (uint32_t i = 0; i < layers->count && used < size; i++) {
+        const XrCompositionLayerBaseHeader* layer = layers->order[i];
+        const char* sep = i == 0 ? " " : ", ";
+        unsigned long long flags = (unsigned long long)layer->layerFlags;
+        if (layer->type == XR_TYPE_COMPOSITION_LAYER_QUAD
+                || layer->type == XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR) {
+            n = snprintf(out + used, size - used, "%s%s %c f%llx", sep,
+                         layer->type == XR_TYPE_COMPOSITION_LAYER_QUAD ? "quad" : "cyl",
+                         eyeLetter(layerEyes(layer)), flags);
+        }
+        else if (layer->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
+            n = snprintf(out + used, size - used, "%sproj f%llx", sep, flags);
+        }
+        else {
+            n = snprintf(out + used, size - used, "%stype %d", sep, (int)layer->type);
+        }
+        if (n < 0) {
+            break;
+        }
+        used += (size_t)n;
+    }
+    if (used >= size && size > 4) {
+        memcpy(out + size - 4, "...", 4);
+    }
+}
+
 JNIEXPORT void JNICALL
 Java_com_limelight_binding_video_XrRenderer_nativeEndFrame(JNIEnv* env, jobject thiz, jlong handle,
                                                            jboolean newFrame, jfloatArray texMatrixArr,
@@ -1616,8 +1710,26 @@ Java_com_limelight_binding_video_XrRenderer_nativeEndFrame(JNIEnv* env, jobject 
              layers.count, ctx->maxLayerCount);
     }
 
+    // What the runtime is handed, so a report from a headset that refuses one
+    // shape of frame shows which. Said on a change that matters, at most every
+    // two seconds; one held back is said once the gap has passed.
+    uint32_t layersSig = layersSignature(&layers, blendNow);
+    if ((layersSig != ctx->layersSaidSig || ctx->layersSaidNs == 0)
+            && frameNs - ctx->layersSaidNs >= LAYERS_SAID_GAP_NS) {
+        ctx->layersSaidSig = layersSig;
+        ctx->layersSaidNs = frameNs;
+        char said[512];
+        describeLayers(&layers, blendNow, said, sizeof(said));
+        LOGEV("%s", said);
+    }
+
     endInfo.layerCount = layers.count;
     endInfo.layers = layers.order;
-    checkXr(xrEndFrame(ctx->session, &endInfo), "xrEndFrame");
+    XrResult ended = xrEndFrame(ctx->session, &endInfo);
+    checkXr(ended, "xrEndFrame");
+    if (blendNow && !ctx->alphaEndSaid) {
+        ctx->alphaEndSaid = 1;
+        LOGEV("first alpha blend frame: xrEndFrame %d %s", ended, xrResultName(ended));
+    }
     displayFrameEnded(ctx);
 }

@@ -877,6 +877,12 @@ typedef struct {
     int focusedFrames;
     // The blend mode has gone over to passthrough once, which is said once
     int passthroughBlendSaid;
+    // What went to xrEndFrame as last said in the log, as a hash of the blend
+    // mode, the layer count and the picture's own layers, and when it was said
+    uint32_t layersSaidSig;
+    int64_t layersSaidNs;
+    // The first alpha blend frame's xrEndFrame result has been said
+    int alphaEndSaid;
 
     int cylinderSupported;
     // The cursor dot's width as last said in the log
