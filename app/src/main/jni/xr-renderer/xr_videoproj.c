@@ -1,4 +1,5 @@
 // The stereo picture as a projection layer, see xr_videoproj.h
+#include <math.h>
 #include <string.h>
 #include "xr_videoproj.h"
 
@@ -93,4 +94,71 @@ int videoProjMipLevels(int w, int h) {
         levels++;
     }
     return levels;
+}
+
+float videoProjFitMargin(int eyeW, int eyeH) {
+    int side = eyeW < eyeH ? eyeW : eyeH;
+    if (side <= 0) {
+        return VIDEO_PROJ_FIT_MARGIN;
+    }
+    return VIDEO_PROJ_FIT_MARGIN + (float)VIDEO_PROJ_FIT_EDGE_PX / (float)side;
+}
+
+int videoProjFitFov(const float* verts, int count, XrPosef eyePose, XrFovf full, float margin,
+                    XrFovf* out) {
+    if (count <= 0) {
+        return 0;
+    }
+    XrQuaternionf undo = quatConj(eyePose.orientation);
+    float left = 0.0f;
+    float right = 0.0f;
+    float down = 0.0f;
+    float up = 0.0f;
+    for (int i = 0; i < count; i++) {
+        const float* vert = verts + i * VIDEO_PROJ_VERTEX_FLOATS;
+        Vec3 offset = { vert[0] - eyePose.position.x, vert[1] - eyePose.position.y,
+                        vert[2] - eyePose.position.z };
+        Vec3 p = quatRotate(undo, offset);
+        // Behind the eye, or close enough for the near plane to cut it
+        if (!(p.z < -VIDEO_PROJ_NEAR_M)) {
+            return 0;
+        }
+        float tanX = p.x / -p.z;
+        float tanY = p.y / -p.z;
+        if (i == 0 || tanX < left) {
+            left = tanX;
+        }
+        if (i == 0 || tanX > right) {
+            right = tanX;
+        }
+        if (i == 0 || tanY < down) {
+            down = tanY;
+        }
+        if (i == 0 || tanY > up) {
+            up = tanY;
+        }
+    }
+    float padX = (right - left) * margin;
+    float padY = (up - down) * margin;
+    float wantLeft = atanf(left - padX);
+    float wantRight = atanf(right + padX);
+    float wantDown = atanf(down - padY);
+    float wantUp = atanf(up + padY);
+    // The screen covers the whole view, so there is nothing to cut
+    if (wantLeft <= full.angleLeft && wantRight >= full.angleRight
+            && wantDown <= full.angleDown && wantUp >= full.angleUp) {
+        return 0;
+    }
+    XrFovf fit;
+    fit.angleLeft = fmaxf(wantLeft, full.angleLeft);
+    fit.angleRight = fminf(wantRight, full.angleRight);
+    fit.angleDown = fmaxf(wantDown, full.angleDown);
+    fit.angleUp = fminf(wantUp, full.angleUp);
+    // Edge on, or off to one side of the view altogether
+    if (fit.angleRight - fit.angleLeft < VIDEO_PROJ_FIT_MIN_RAD
+            || fit.angleUp - fit.angleDown < VIDEO_PROJ_FIT_MIN_RAD) {
+        return 0;
+    }
+    *out = fit;
+    return 1;
 }

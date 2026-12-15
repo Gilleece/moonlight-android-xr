@@ -1369,11 +1369,19 @@ typedef struct {
     int videoProjFailed;
     // The last warp went into the textures above rather than the swapchain, so
     // the layers show the pass's image; and that image holds the picture, with
-    // the eyes and the space it was drawn from
+    // the eyes and the space it was drawn from, each eye's fov the one it was
+    // drawn with, which is cut down to the screen
     int videoProjActive;
     int videoProjRendered;
     XrView videoProjViews[ROOM_EYES];
     XrSpace videoProjSpace;
+    // The left eye's view as the log last gave it, fitted to the screen or
+    // the full one, its size in degrees, and when
+    int videoProjFitSaid;
+    int videoProjFitSaidFitted;
+    float videoProjFitSaidW;
+    float videoProjFitSaidH;
+    int64_t videoProjFitSaidNs;
     // Its own pair of timer queries, as the models have
     GLuint videoProjTimerQueries[2];
     int videoProjTimerSlot;

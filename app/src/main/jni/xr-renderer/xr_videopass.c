@@ -16,20 +16,27 @@
 // own here: this pass reads the picture on frames the warp never ran, and a
 // swapchain image may not be read once it has been released.
 //
-// The picture is several times wider than the part of the eye it lands on,
-// which a single bilinear tap turns to shimmer, so each eye's texture carries
-// a mip chain built once a video frame, read trilinear and anisotropic, and the
-// screen's edge is drawn multisampled.
+// Each eye is drawn from a view cut down to the screen with a small margin,
+// handed to the compositor with the image, rather than the whole field of
+// view: drawn across the full view, a screen covering half of it got half the
+// image's pixels and was stretched back up by the compositor, a second
+// resample that softened it. Fitted, nearly all of the image goes on the
+// picture. Whatever minifying is left, a 4K picture or a screen far off, is
+// caught by a mip chain per eye, built once a video frame and read trilinear
+// and anisotropic, and the screen's edge is drawn multisampled.
 #include "xr_renderer.h"
 #include "xr_shaders.h"
 
-// The clip planes. Nothing it draws is ever at the face or past these.
-#define VIDEO_PROJ_NEAR_M 0.05f
-#define VIDEO_PROJ_FAR_M 200.0f
 // Anisotropy for a screen seen at a slant, and samples for its edge, each up
 // to what the driver offers
 #define VIDEO_PROJ_ANISOTROPY_MAX 8.0f
 #define VIDEO_PROJ_SAMPLES 4
+
+// The fitted view goes in the log when it first comes, then when either side
+// moves this far, in degrees, or it goes over to the full view or back, and
+// no more often than the gap
+#define VIDEO_PROJ_FIT_SAID_DEG 5.0f
+#define VIDEO_PROJ_FIT_SAID_GAP_NS 2000000000LL
 
 // Draws into a texture multisampled where the driver offers it, resolved as
 // the pass ends, with no buffer of its own to make
@@ -118,9 +125,8 @@ static int setupVideoProjection(XrCtx* ctx) {
         }
     }
 
-    // The layer's image, a half per eye, bigger than the room's since the
-    // picture it carries is several times wider than the part of the eye it
-    // covers
+    // The layer's image, a half per eye, bigger than the room's so more of
+    // the picture's texels survive across the view fitted to it
     int roomW;
     int roomH;
     worldEyeSize(ctx, &roomW, &roomH);
@@ -212,6 +218,8 @@ void videoProjDrawn(XrCtx* ctx, int toProjection) {
     ctx->videoProjActive = toProjection;
     if (!toProjection) {
         ctx->videoProjRendered = 0;
+        // Said again when the route comes back
+        ctx->videoProjFitSaid = 0;
     }
 }
 
@@ -274,6 +282,43 @@ static void collectVideoProjTimer(XrCtx* ctx) {
         ctx->videoProjTimerPending[other] = 0;
         ctx->videoProjTimerPendingFrames[other] = 0;
         LOGW("stereo picture: gave up on a GPU timer query that never landed");
+    }
+}
+
+static float degreesOf(float radians) {
+    return radians * 180.0f / (float)M_PI;
+}
+
+// The left eye's view in the log, which stands for both: the two differ only
+// by the eyes' spacing
+static void sayVideoProjFit(XrCtx* ctx, int fitted, XrFovf full, XrFovf drawn) {
+    float w = degreesOf(drawn.angleRight - drawn.angleLeft);
+    float h = degreesOf(drawn.angleUp - drawn.angleDown);
+    int moved = !ctx->videoProjFitSaid || fitted != ctx->videoProjFitSaidFitted
+            || fabsf(w - ctx->videoProjFitSaidW) > VIDEO_PROJ_FIT_SAID_DEG
+            || fabsf(h - ctx->videoProjFitSaidH) > VIDEO_PROJ_FIT_SAID_DEG;
+    if (!moved) {
+        return;
+    }
+    // One held back by the gap is said once the gap has passed
+    int64_t now = nowNs();
+    if (now - ctx->videoProjFitSaidNs < VIDEO_PROJ_FIT_SAID_GAP_NS) {
+        return;
+    }
+    ctx->videoProjFitSaid = 1;
+    ctx->videoProjFitSaidFitted = fitted;
+    ctx->videoProjFitSaidW = w;
+    ctx->videoProjFitSaidH = h;
+    ctx->videoProjFitSaidNs = now;
+    float fullW = degreesOf(full.angleRight - full.angleLeft);
+    float fullH = degreesOf(full.angleUp - full.angleDown);
+    if (fitted) {
+        LOGEV("stereo picture view fitted to the screen: %.0f x %.0f deg of %.0f x %.0f",
+              (double)w, (double)h, (double)fullW, (double)fullH);
+    }
+    else {
+        LOGEV("stereo picture view at the full %.0f x %.0f deg, the screen fills it or is "
+              "out of sight", (double)fullW, (double)fullH);
     }
 }
 
@@ -349,6 +394,9 @@ void renderVideoProjection(XrCtx* ctx, XrSpace space, XrPosef screen, float widt
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride, verts + 3);
     glEnableVertexAttribArray(1);
+    float margin = videoProjFitMargin(ctx->videoProjEyeWidth, ctx->videoProjEyeHeight);
+    XrFovf fullFov[ROOM_EYES];
+    int fitted[ROOM_EYES];
     for (int eye = 0; eye < ROOM_EYES; eye++) {
         glViewport(eye * ctx->videoProjEyeWidth, 0, ctx->videoProjEyeWidth,
                    ctx->videoProjEyeHeight);
@@ -365,6 +413,11 @@ void renderVideoProjection(XrCtx* ctx, XrSpace space, XrPosef screen, float widt
                                      (float)x / texW, (float)(x + w) / texW, verts);
         glUniform4f(ctx->videoProjClampUniform, ((float)x + 0.5f) / texW, 0.5f / texH,
                     ((float)(x + w) - 0.5f) / texW, 1.0f - 0.5f / texH);
+        // The view cut down to the screen, drawn with and handed to the
+        // compositor alike, or left whole when the fit says so. The pose stays.
+        fullFov[eye] = views[eye].fov;
+        fitted[eye] = videoProjFitFov(verts, count, views[eye].pose, fullFov[eye], margin,
+                                      &views[eye].fov);
         float proj[16];
         float view[16];
         float viewProj[16];
@@ -393,4 +446,5 @@ void renderVideoProjection(XrCtx* ctx, XrSpace space, XrPosef screen, float widt
     }
     ctx->videoProjSpace = space;
     ctx->videoProjRendered = 1;
+    sayVideoProjFit(ctx, fitted[0], fullFov[0], views[0].fov);
 }

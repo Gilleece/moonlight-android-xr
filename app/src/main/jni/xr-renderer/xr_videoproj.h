@@ -1,9 +1,9 @@
 // The stereo picture as one two view projection layer, for a runtime that
 // stops blending passthrough under per eye layers: when that is done, which
 // part of the side by side image each eye is shown, the surface each eye
-// draws it on, and how big the pass draws. Plain arithmetic over values
-// handed in, no GL, no OpenXR calls and no context, so the host tests reach
-// all of it.
+// draws it on, how big the pass draws, and the view each eye draws it from.
+// Plain arithmetic over values handed in, no GL, no OpenXR calls and no
+// context, so the host tests reach all of it.
 
 #ifndef XR_VIDEOPROJ_H
 #define XR_VIDEOPROJ_H
@@ -47,8 +47,8 @@ int videoProjSurface(XrPosef screen, float width, float height, float radius, in
                      float s0, float s1, float* out);
 
 // The pass's eye image as a percent of the runtime's recommended size. Bigger
-// than the room's, since it carries a picture several times wider than the
-// part of the eye it covers. Debug builds can move it within the bounds.
+// than the room's, so more of the picture's texels survive across the view
+// fitted to it. Debug builds can move it within the bounds.
 #define VIDEO_PROJ_EYE_PERCENT 140
 #define VIDEO_PROJ_EYE_PERCENT_MIN 50
 #define VIDEO_PROJ_EYE_PERCENT_MAX 300
@@ -62,5 +62,37 @@ void videoProjEyeSize(int recW, int recH, int maxW, int maxH, int roomW, int roo
 
 // How many levels a full mip chain of a w by h texture has
 int videoProjMipLevels(int w, int h);
+
+// The pass's clip planes. Nothing it draws is ever at the face or past these.
+#define VIDEO_PROJ_NEAR_M 0.05f
+#define VIDEO_PROJ_FAR_M 200.0f
+
+// Room left round the screen in a view fitted to it, as a fraction of the
+// screen's span on each side, so the compositor's filter at the image's border
+// and the screen's multisampled edge only ever meet transparent pixels
+#define VIDEO_PROJ_FIT_MARGIN 0.02f
+// Pixels on top of that for the multisampled edge, whatever the image's size
+#define VIDEO_PROJ_FIT_EDGE_PX 2
+// A fitted view narrower than this on either axis, in radians (about half a
+// degree), means the screen is edge on or out of sight
+#define VIDEO_PROJ_FIT_MIN_RAD 0.01f
+
+// The margin a view fitted into an eye image of this size gets: the fraction
+// above plus the edge's pixels, counted on the image's shorter side
+float videoProjFitMargin(int eyeW, int eyeH);
+
+// One eye's view cut down to the screen, so the eye image holds the picture
+// rather than the room round it. verts is videoProjSurface's strip in the space
+// the eye's pose is given in. Each vertex goes into the eye's view space, and
+// the fit is the smallest and largest of its tangents x / -z and y / -z, which
+// bound the whole strip since its edges are straight. Each span is widened by
+// margin as a fraction of itself, in tangents so the margin is the same share
+// of the image's pixels, and each edge is then held inside full's. Returns 1
+// and fills out, or returns 0 and leaves out alone when the full view should be
+// drawn: a vertex not in front of the eye's near plane, the screen reaching
+// past all four of full's edges, or a fit under VIDEO_PROJ_FIT_MIN_RAD wide or
+// high once held inside full. Angles in radians, left and down negative.
+int videoProjFitFov(const float* verts, int count, XrPosef eyePose, XrFovf full, float margin,
+                    XrFovf* out);
 
 #endif

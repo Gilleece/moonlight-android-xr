@@ -308,6 +308,333 @@ static void testMipLevels(void) {
     }
 }
 
+static const float DEG = (float)M_PI / 180.0f;
+
+static XrFovf fovDegrees(float left, float right, float down, float up) {
+    XrFovf fov = { left * DEG, right * DEG, up * DEG, down * DEG };
+    return fov;
+}
+
+static XrPosef poseAt(XrQuaternionf orientation, float x, float y, float z) {
+    XrPosef pose;
+    pose.orientation = orientation;
+    pose.position.x = x;
+    pose.position.y = y;
+    pose.position.z = z;
+    return pose;
+}
+
+static XrQuaternionf noTurn(void) {
+    XrQuaternionf q = { 0.0f, 0.0f, 0.0f, 1.0f };
+    return q;
+}
+
+// A head turned and tipped, standing a little off the origin
+static XrPosef testEye(void) {
+    Vec3 up = { 0.0f, 1.0f, 0.0f };
+    Vec3 side = { 1.0f, 0.0f, 0.0f };
+    return poseAt(quatMul(axisAngleQuat(up, 0.2f), axisAngleQuat(side, -0.1f)), 0.03f, 1.6f,
+                  0.1f);
+}
+
+// A headset's view, wider down and to the left than up and to the right
+static XrFovf testFull(void) {
+    return fovDegrees(-52.0f, 44.0f, -50.0f, 42.0f);
+}
+
+static XrFovf untouched(void) {
+    XrFovf fov = { 9.0f, 9.0f, 9.0f, 9.0f };
+    return fov;
+}
+
+static int isUntouched(XrFovf fov) {
+    return fov.angleLeft == 9.0f && fov.angleRight == 9.0f && fov.angleUp == 9.0f
+            && fov.angleDown == 9.0f;
+}
+
+// Every vertex through the very matrices the pass draws with, from a fitted
+// view: all of them inside the image, and the furthest out on each side the
+// margin's share in from the image's edge
+static void checkFramed(const float* verts, int count, XrPosef eye, XrFovf fit, float margin) {
+    float proj[16];
+    float view[16];
+    float viewProj[16];
+    projectionFromFov(proj, fit, VIDEO_PROJ_NEAR_M, VIDEO_PROJ_FAR_M);
+    viewFromPose(view, eye);
+    matMul(viewProj, proj, view);
+    float minX = 2.0f;
+    float maxX = -2.0f;
+    float minY = 2.0f;
+    float maxY = -2.0f;
+    for (int i = 0; i < count; i++) {
+        const float* v = verts + i * VIDEO_PROJ_VERTEX_FLOATS;
+        float clip[4];
+        for (int row = 0; row < 4; row++) {
+            clip[row] = viewProj[row] * v[0] + viewProj[4 + row] * v[1]
+                    + viewProj[8 + row] * v[2] + viewProj[12 + row];
+        }
+        CHECK(clip[3] > 0.0f);
+        float x = clip[0] / clip[3];
+        float y = clip[1] / clip[3];
+        minX = x < minX ? x : minX;
+        maxX = x > maxX ? x : maxX;
+        minY = y < minY ? y : minY;
+        maxY = y > maxY ? y : maxY;
+    }
+    float edge = 1.0f / (1.0f + 2.0f * margin);
+    CHECK_NEAR(maxX, edge, 1e-4);
+    CHECK_NEAR(minX, -edge, 1e-4);
+    CHECK_NEAR(maxY, edge, 1e-4);
+    CHECK_NEAR(minY, -edge, 1e-4);
+}
+
+static int strictlyInside(XrFovf fit, XrFovf full) {
+    return fit.angleLeft > full.angleLeft && fit.angleRight < full.angleRight
+            && fit.angleDown > full.angleDown && fit.angleUp < full.angleUp;
+}
+
+static void testFitAhead(void) {
+    // A 3 m screen 3 m straight ahead of an eye looking straight at it: the
+    // half tangents are 0.5 across and 0.28125 up, each span then widened by
+    // the margin's share of itself at both ends
+    XrPosef eye = poseAt(noTurn(), 0.0f, 0.0f, 0.0f);
+    XrPosef screen = poseAt(noTurn(), 0.0f, 0.0f, -3.0f);
+    XrFovf full = fovDegrees(-50.0f, 50.0f, -48.0f, 48.0f);
+    float verts[VIDEO_PROJ_MAX_VERTICES * VIDEO_PROJ_VERTEX_FLOATS];
+    int count = videoProjSurface(screen, 3.0f, 3.0f * 9.0f / 16.0f, 5.0f, 0, 0.0f, 1.0f, verts);
+    float margin = VIDEO_PROJ_FIT_MARGIN;
+    XrFovf fit = untouched();
+    CHECK(videoProjFitFov(verts, count, eye, full, margin, &fit) == 1);
+    CHECK_NEAR(fit.angleRight, atan(0.5 + margin * 1.0), 1e-6);
+    CHECK_NEAR(fit.angleLeft, -atan(0.5 + margin * 1.0), 1e-6);
+    CHECK_NEAR(fit.angleUp, atan(0.28125 + margin * 0.5625), 1e-6);
+    CHECK_NEAR(fit.angleDown, -atan(0.28125 + margin * 0.5625), 1e-6);
+    // Symmetric, and about 55 x 33 degrees of the 100 x 96 view
+    CHECK_NEAR(fit.angleLeft, -fit.angleRight, 1e-6);
+    CHECK_NEAR(fit.angleDown, -fit.angleUp, 1e-6);
+    CHECK(strictlyInside(fit, full));
+    CHECK_NEAR((fit.angleRight - fit.angleLeft) / DEG, 54.9, 0.1);
+    CHECK_NEAR((fit.angleUp - fit.angleDown) / DEG, 32.6, 0.1);
+    checkFramed(verts, count, eye, fit, margin);
+}
+
+static void testFitAside(void) {
+    // The screen off to the left, turned and tipped, seen from a head that is
+    // itself turned and tipped through a lopsided view: the fit comes out
+    // lopsided too, inside the view, and frames the screen exactly
+    XrPosef eye = testEye();
+    XrFovf full = testFull();
+    float verts[VIDEO_PROJ_MAX_VERTICES * VIDEO_PROJ_VERTEX_FLOATS];
+    int count = videoProjSurface(testScreen(), 3.0f, 3.0f * 9.0f / 16.0f, 5.0f, 0, 0.0f, 1.0f,
+                                 verts);
+    XrFovf fit = untouched();
+    CHECK(videoProjFitFov(verts, count, eye, full, VIDEO_PROJ_FIT_MARGIN, &fit) == 1);
+    CHECK(strictlyInside(fit, full));
+    // About 46 degrees left of the eye's middle to 15 right
+    CHECK(fabsf(fit.angleLeft + fit.angleRight) > 10.0f * DEG);
+    CHECK(fit.angleRight - fit.angleLeft < 0.7f * (full.angleRight - full.angleLeft));
+    checkFramed(verts, count, eye, fit, VIDEO_PROJ_FIT_MARGIN);
+
+    // The same screen curved round at its own distance: the strip's ends come
+    // forward, and the fit still frames every piece of it
+    count = videoProjSurface(testScreen(), 3.0f, 3.0f * 9.0f / 16.0f, 2.5f, 1, 0.0f, 1.0f, verts);
+    CHECK(count == VIDEO_PROJ_MAX_VERTICES);
+    fit = untouched();
+    CHECK(videoProjFitFov(verts, count, eye, full, VIDEO_PROJ_FIT_MARGIN, &fit) == 1);
+    CHECK(strictlyInside(fit, full));
+    checkFramed(verts, count, eye, fit, VIDEO_PROJ_FIT_MARGIN);
+}
+
+static void testFitClamped(void) {
+    // Wider than the view but short: the full view across, fitted up and down
+    XrPosef eye = poseAt(noTurn(), 0.0f, 0.0f, 0.0f);
+    XrFovf full = testFull();
+    float verts[VIDEO_PROJ_MAX_VERTICES * VIDEO_PROJ_VERTEX_FLOATS];
+    int count = videoProjSurface(poseAt(noTurn(), 0.0f, 0.0f, -3.0f), 20.0f, 1.5f, 5.0f, 0, 0.0f,
+                                 1.0f, verts);
+    XrFovf fit = untouched();
+    CHECK(videoProjFitFov(verts, count, eye, full, VIDEO_PROJ_FIT_MARGIN, &fit) == 1);
+    CHECK(fit.angleLeft == full.angleLeft);
+    CHECK(fit.angleRight == full.angleRight);
+    CHECK_NEAR(fit.angleUp, atan(0.25 + VIDEO_PROJ_FIT_MARGIN * 0.5), 1e-6);
+    CHECK_NEAR(fit.angleDown, -atan(0.25 + VIDEO_PROJ_FIT_MARGIN * 0.5), 1e-6);
+
+    // Running off the left of the view only, out to 56 degrees against its
+    // 52: that edge alone is held
+    count = videoProjSurface(poseAt(noTurn(), -3.0f, 0.0f, -3.0f), 3.0f, 1.5f, 5.0f, 0, 0.0f,
+                             1.0f, verts);
+    fit = untouched();
+    CHECK(videoProjFitFov(verts, count, eye, full, VIDEO_PROJ_FIT_MARGIN, &fit) == 1);
+    CHECK(fit.angleLeft == full.angleLeft);
+    CHECK_NEAR(fit.angleRight, atan(-0.5 + VIDEO_PROJ_FIT_MARGIN * 1.0), 1e-6);
+    CHECK_NEAR(fit.angleUp, atan(0.25 + VIDEO_PROJ_FIT_MARGIN * 0.5), 1e-6);
+    CHECK(fit.angleRight < full.angleRight);
+
+    // Past all four edges: the screen fills the view, and the full one is drawn
+    count = videoProjSurface(poseAt(noTurn(), 0.0f, 0.0f, -2.0f), 40.0f, 30.0f, 5.0f, 0, 0.0f,
+                             1.0f, verts);
+    fit = untouched();
+    CHECK(videoProjFitFov(verts, count, eye, full, VIDEO_PROJ_FIT_MARGIN, &fit) == 0);
+    CHECK(isUntouched(fit));
+
+    // Off the side of the view altogether, though in front of the eye
+    count = videoProjSurface(poseAt(noTurn(), 10.0f, 0.0f, -1.0f), 1.0f, 0.5f, 5.0f, 0, 0.0f,
+                             1.0f, verts);
+    fit = untouched();
+    CHECK(videoProjFitFov(verts, count, eye, full, VIDEO_PROJ_FIT_MARGIN, &fit) == 0);
+    CHECK(isUntouched(fit));
+
+    // Edge on: no width to fit
+    Vec3 up = { 0.0f, 1.0f, 0.0f };
+    count = videoProjSurface(poseAt(axisAngleQuat(up, (float)M_PI * 0.5f), 0.0f, 0.0f, -3.0f),
+                             3.0f, 1.5f, 5.0f, 0, 0.0f, 1.0f, verts);
+    fit = untouched();
+    CHECK(videoProjFitFov(verts, count, eye, full, VIDEO_PROJ_FIT_MARGIN, &fit) == 0);
+    CHECK(isUntouched(fit));
+}
+
+static void testFitBehind(void) {
+    XrFovf full = testFull();
+    float verts[VIDEO_PROJ_MAX_VERTICES * VIDEO_PROJ_VERTEX_FLOATS];
+    int count = videoProjSurface(poseAt(noTurn(), 0.0f, 0.0f, -3.0f), 3.0f, 1.5f, 5.0f, 0, 0.0f,
+                                 1.0f, verts);
+    // The head turned right round, the screen behind it
+    Vec3 up = { 0.0f, 1.0f, 0.0f };
+    XrPosef away = poseAt(axisAngleQuat(up, (float)M_PI), 0.0f, 0.0f, 0.0f);
+    XrFovf fit = untouched();
+    CHECK(videoProjFitFov(verts, count, away, full, VIDEO_PROJ_FIT_MARGIN, &fit) == 0);
+    CHECK(isUntouched(fit));
+    // A 6 m screen with the head turned 70 degrees to the left: its right end
+    // is behind the eye's plane while its left end is still in sight
+    count = videoProjSurface(poseAt(noTurn(), 0.0f, 0.0f, -3.0f), 6.0f, 1.5f, 5.0f, 0, 0.0f,
+                             1.0f, verts);
+    XrPosef turned = poseAt(axisAngleQuat(up, 70.0f * DEG), 0.0f, 0.0f, 0.0f);
+    fit = untouched();
+    CHECK(videoProjFitFov(verts, count, turned, full, VIDEO_PROJ_FIT_MARGIN, &fit) == 0);
+    CHECK(isUntouched(fit));
+    // Wrapped right round the viewer
+    count = videoProjSurface(poseAt(noTurn(), 0.0f, 0.0f, -2.5f), 20.0f, 4.0f, 2.5f, 1, 0.0f,
+                             1.0f, verts);
+    fit = untouched();
+    CHECK(videoProjFitFov(verts, count, poseAt(noTurn(), 0.0f, 0.0f, 0.0f), full,
+                          VIDEO_PROJ_FIT_MARGIN, &fit) == 0);
+    CHECK(isUntouched(fit));
+
+    // The near plane itself: a vertex on it is not in front, one just past it is
+    XrPosef eye = poseAt(noTurn(), 0.0f, 0.0f, 0.0f);
+    float small[4 * VIDEO_PROJ_VERTEX_FLOATS] = {
+        -0.01f, 0.01f, -0.06f, 0.0f, 1.0f,
+        -0.01f, -0.01f, -0.06f, 0.0f, 0.0f,
+        0.01f, 0.01f, -0.06f, 1.0f, 1.0f,
+        0.01f, -0.01f, -0.06f, 1.0f, 0.0f,
+    };
+    fit = untouched();
+    CHECK(videoProjFitFov(small, 4, eye, full, VIDEO_PROJ_FIT_MARGIN, &fit) == 1);
+    small[3 * VIDEO_PROJ_VERTEX_FLOATS + 2] = -VIDEO_PROJ_NEAR_M;
+    fit = untouched();
+    CHECK(videoProjFitFov(small, 4, eye, full, VIDEO_PROJ_FIT_MARGIN, &fit) == 0);
+    CHECK(isUntouched(fit));
+    small[3 * VIDEO_PROJ_VERTEX_FLOATS + 2] = 0.5f;
+    CHECK(videoProjFitFov(small, 4, eye, full, VIDEO_PROJ_FIT_MARGIN, &fit) == 0);
+    CHECK(isUntouched(fit));
+    // And nothing at all
+    CHECK(videoProjFitFov(small, 0, eye, full, VIDEO_PROJ_FIT_MARGIN, &fit) == 0);
+    CHECK(isUntouched(fit));
+}
+
+static void testFitMargin(void) {
+    // Each side moves out by the margin's share of the span, in tangents, so
+    // the span grows by twice it and the middle stays put
+    XrPosef eye = testEye();
+    XrFovf full = testFull();
+    float verts[VIDEO_PROJ_MAX_VERTICES * VIDEO_PROJ_VERTEX_FLOATS];
+    int count = videoProjSurface(testScreen(), 2.0f, 2.0f * 9.0f / 16.0f, 5.0f, 0, 0.0f, 1.0f,
+                                 verts);
+    XrFovf bare = untouched();
+    CHECK(videoProjFitFov(verts, count, eye, full, 0.0f, &bare) == 1);
+    checkFramed(verts, count, eye, bare, 0.0f);
+    double left0 = tan(bare.angleLeft);
+    double right0 = tan(bare.angleRight);
+    double down0 = tan(bare.angleDown);
+    double up0 = tan(bare.angleUp);
+    const float margins[] = { 0.01f, VIDEO_PROJ_FIT_MARGIN, 0.05f, 0.1f };
+    for (size_t i = 0; i < sizeof(margins) / sizeof(margins[0]); i++) {
+        float m = margins[i];
+        XrFovf fit = untouched();
+        CHECK(videoProjFitFov(verts, count, eye, full, m, &fit) == 1);
+        CHECK(strictlyInside(fit, full));
+        double spanX = right0 - left0;
+        double spanY = up0 - down0;
+        CHECK_NEAR(tan(fit.angleRight) - right0, m * spanX, 1e-5);
+        CHECK_NEAR(left0 - tan(fit.angleLeft), m * spanX, 1e-5);
+        CHECK_NEAR(tan(fit.angleUp) - up0, m * spanY, 1e-5);
+        CHECK_NEAR(down0 - tan(fit.angleDown), m * spanY, 1e-5);
+        CHECK_NEAR(tan(fit.angleRight) - tan(fit.angleLeft), (1.0 + 2.0 * m) * spanX, 1e-5);
+        checkFramed(verts, count, eye, fit, m);
+    }
+
+    // The margin a real image gets: the fraction, plus the edge's pixels on
+    // the shorter side, which still comes to nearly that many pixels once the
+    // widened span is spread over the image
+    CHECK_NEAR(videoProjFitMargin(2000, 2400), VIDEO_PROJ_FIT_MARGIN + 2.0 / 2000.0, 1e-7);
+    CHECK_NEAR(videoProjFitMargin(2400, 2000), VIDEO_PROJ_FIT_MARGIN + 2.0 / 2000.0, 1e-7);
+    CHECK_NEAR(videoProjFitMargin(0, 0), VIDEO_PROJ_FIT_MARGIN, 1e-9);
+    for (int side = 800; side <= 4096; side += 8) {
+        float m = videoProjFitMargin(side, side + 100);
+        double plain = VIDEO_PROJ_FIT_MARGIN / (1.0 + 2.0 * VIDEO_PROJ_FIT_MARGIN) * side;
+        double padPx = m / (1.0 + 2.0 * m) * side;
+        CHECK(padPx - plain > VIDEO_PROJ_FIT_EDGE_PX * 0.9);
+    }
+}
+
+static void testFitStrip(void) {
+    // The quad, and the same flat screen cut into the 64 pieces a cylinder
+    // gets: the points along its straight edges add nothing, so the fit is
+    // the same
+    XrPosef eye = testEye();
+    XrFovf full = testFull();
+    XrPosef screen = testScreen();
+    float width = 3.0f;
+    float height = width * 9.0f / 16.0f;
+    float quad[VIDEO_PROJ_MAX_VERTICES * VIDEO_PROJ_VERTEX_FLOATS];
+    int quadCount = videoProjSurface(screen, width, height, 5.0f, 0, 0.0f, 1.0f, quad);
+    CHECK(quadCount == 4);
+    float strip[VIDEO_PROJ_MAX_VERTICES * VIDEO_PROJ_VERTEX_FLOATS];
+    int stripCount = 0;
+    for (int i = 0; i <= VIDEO_PROJ_SEGMENTS; i++) {
+        float u = (float)i / (float)VIDEO_PROJ_SEGMENTS;
+        for (int row = 0; row < 2; row++) {
+            Vec3 p = screenPoint(u, (float)row, screen, width, height, 5.0f, 0);
+            float* vert = strip + stripCount * VIDEO_PROJ_VERTEX_FLOATS;
+            vert[0] = p.x;
+            vert[1] = p.y;
+            vert[2] = p.z;
+            vert[3] = u;
+            vert[4] = 1.0f - (float)row;
+            stripCount++;
+        }
+    }
+    CHECK(stripCount == VIDEO_PROJ_MAX_VERTICES);
+    XrFovf fromQuad = untouched();
+    XrFovf fromStrip = untouched();
+    CHECK(videoProjFitFov(quad, quadCount, eye, full, VIDEO_PROJ_FIT_MARGIN, &fromQuad) == 1);
+    CHECK(videoProjFitFov(strip, stripCount, eye, full, VIDEO_PROJ_FIT_MARGIN, &fromStrip) == 1);
+    CHECK_NEAR(fromStrip.angleLeft, fromQuad.angleLeft, 1e-6);
+    CHECK_NEAR(fromStrip.angleRight, fromQuad.angleRight, 1e-6);
+    CHECK_NEAR(fromStrip.angleDown, fromQuad.angleDown, 1e-6);
+    CHECK_NEAR(fromStrip.angleUp, fromQuad.angleUp, 1e-6);
+
+    // And the real curved strip on a curve so slight it is all but flat
+    // comes to the quad's fit
+    XrFovf nearlyFlat = untouched();
+    stripCount = videoProjSurface(screen, width, height, 1000.0f, 1, 0.0f, 1.0f, strip);
+    CHECK(videoProjFitFov(strip, stripCount, eye, full, VIDEO_PROJ_FIT_MARGIN, &nearlyFlat) == 1);
+    CHECK_NEAR(nearlyFlat.angleLeft, fromQuad.angleLeft, 1e-3);
+    CHECK_NEAR(nearlyFlat.angleRight, fromQuad.angleRight, 1e-3);
+    CHECK_NEAR(nearlyFlat.angleDown, fromQuad.angleDown, 1e-3);
+    CHECK_NEAR(nearlyFlat.angleUp, fromQuad.angleUp, 1e-3);
+}
+
 int main(void) {
     testRuntime();
     testRoute();
@@ -316,5 +643,11 @@ int main(void) {
     testCurvedSurface();
     testEyeSize();
     testMipLevels();
+    testFitAhead();
+    testFitAside();
+    testFitClamped();
+    testFitBehind();
+    testFitMargin();
+    testFitStrip();
     return checksDone("xr_videoproj");
 }
