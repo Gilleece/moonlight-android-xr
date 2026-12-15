@@ -875,7 +875,18 @@ static void testGovernorOnAThrottle(void) {
     CHECK(g.target == 20 && g.throttled);
 }
 
+static void testSessionOptions(void) {
+    int pressure = 0;
+    CHECK(!qualityWindow(0, RATE_WINDOW_SLIPPING, &pressure));
+    CHECK(!qualityWindow(0, RATE_WINDOW_HELD, &pressure));
+    CHECK(!qualityWindow(0, RATE_WINDOW_OVER, &pressure));
+    CHECK(qualityWindow(0, RATE_WINDOW_SLIPPING, &pressure));
+    for (int i = 0; i < 3; i++) CHECK(qualityWindow(1, RATE_WINDOW_HELD, &pressure));
+    CHECK(!qualityWindow(1, RATE_WINDOW_HELD, &pressure));
+}
+
 int main(void) {
+    testSessionOptions();
     testStreamGetsItsOwnRate();
     testNoMatchTakesTheNearestAbove();
     testAWholeMultipleBeforeTheNearestAbove();

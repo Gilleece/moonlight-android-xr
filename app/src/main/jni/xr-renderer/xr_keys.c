@@ -3,6 +3,8 @@
 
 int kbModifierBit(int code) {
     switch (code) {
+        case KB_CODE_STICKY_SHIFT:
+            return KB_MOD_SHIFT;
         case KB_CODE_CTRL:
             return KB_MOD_CTRL;
         case KB_CODE_ALT:
@@ -55,4 +57,21 @@ KbPress kbPress(int sheet, int mods, int code) {
         }
     }
     return p;
+}
+
+int kbRepeatStep(KeyRepeat* r, int key, int code, int pressed, int64_t now) {
+    if (key < 0 || code != r->code || key != r->key || pressed) r->next = 0;
+    if (key < 0) return 0;
+    if (pressed) {
+        r->code = code;
+        r->key = key;
+        int vk = code - KB_CODE_VK;
+        if (code == 8 || code == 32 || vk == 0x2e || (vk >= 0x21 && vk <= 0x28)) {
+            r->next = now + 450000000LL;
+        }
+        return 1;
+    }
+    if (!r->next || now < r->next) return 0;
+    r->next = now + 65000000LL;
+    return 1;
 }

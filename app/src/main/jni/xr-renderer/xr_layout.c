@@ -320,7 +320,7 @@ int cogTrackSteps(int tab, int row) {
         return row == COG_ROW3D_SEPARATION ? COG_SEP_STEPS
                 : row == COG_ROW3D_CONVERGENCE ? 100 : 0;
     }
-    if (tab == COG_TAB_ABOUT) {
+    if (tab == COG_TAB_ABOUT || tab == COG_TAB_DESKTOP) {
         // No rows at all, only the button
         return 0;
     }

@@ -1,10 +1,14 @@
 package com.limelight;
 
+import com.limelight.wired.WiredLink;
+import com.limelight.wired.WiredDialog;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.UnknownHostException;
 
 import com.limelight.binding.PlatformBinding;
+import com.limelight.calibration.CalibrationActivity;
+import com.limelight.calibration.PcCalibration;
 import com.limelight.binding.crypto.AndroidCryptoProvider;
 import com.limelight.computers.ComputerManagerListener;
 import com.limelight.computers.ComputerManagerService;
@@ -18,6 +22,8 @@ import com.limelight.nvstream.http.PairingManager.PairState;
 import com.limelight.nvstream.wol.WakeOnLanSender;
 import com.limelight.preferences.AddComputerManually;
 import com.limelight.preferences.GlPreferences;
+import com.limelight.launcher.WhatsNew;
+import com.limelight.launcher.WhatsNewActivity;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.preferences.StreamSettings;
 import com.limelight.ui.AdapterFragment;
@@ -65,6 +71,9 @@ import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
 public class PcView extends Activity implements AdapterFragmentCallbacks {
+    // UI thread only. Consume once, without accepting messages from launcher intents.
+    static String pendingStreamError;
+
     private RelativeLayout noPcFoundLayout;
     private PcGridAdapter pcGridAdapter;
     private ShortcutHelper shortcutHelper;
@@ -135,6 +144,9 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     private final static int FULL_APP_LIST_ID = 9;
     private final static int TEST_NETWORK_ID = 10;
     private final static int GAMESTREAM_EOL_ID = 11;
+    private static final int CALIBRATE_ID = 12;
+    private static final int WIRED_ID = 13;
+    private static final int LIBRARY_ID = 14;
 
     private void initializeViews() {
         setContentView(R.layout.activity_pc_view);
@@ -191,6 +203,15 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         if (getPackageManager().hasSystemFeature("amazon.hardware.fire_tv")) {
             helpButton.setVisibility(View.GONE);
         }
+
+        TextView openGuide = findViewById(R.id.openGuide);
+        openGuide.setText(getString(R.string.moon_open, WhatsNew.title(this)));
+        openGuide.setOnClickListener(v -> startActivity(new Intent(this, WhatsNewActivity.class)));
+        findViewById(R.id.dismissGuide).setOnClickListener(v -> {
+            WhatsNew.acknowledge(this);
+            showGuideNotice();
+        });
+        showGuideNotice();
 
         updateNotice = findViewById(R.id.updateNotice);
         updateNoticeText = findViewById(R.id.updateNoticeText);
@@ -355,12 +376,18 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
 
         // Display a decoder crash notification if we've returned after a crash
         UiHelper.showDecoderCrashDialog(this);
+        if (pendingStreamError != null) {
+            String error = pendingStreamError;
+            pendingStreamError = null;
+            Dialog.displayDialog(this, getString(R.string.conn_error_title), error, false);
+        }
 
         inForeground = true;
         startComputerUpdates();
 
         // The setting may have changed meanwhile. The check itself runs once a
         // day at most, however often the list comes back.
+        showGuideNotice();
         showUpdateNotice();
         UpdateCheck.checkIfDue(this, new Runnable() {
             @Override
@@ -375,6 +402,11 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                 });
             }
         });
+    }
+
+    private void showGuideNotice() {
+        View notice = findViewById(R.id.guideNotice);
+        if (notice != null) notice.setVisibility(WhatsNew.unread(this) ? View.VISIBLE : View.GONE);
     }
 
     // Shows the bar for a newer release, or hides it. A no-op before the views
@@ -482,6 +514,17 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             menu.add(Menu.NONE, FULL_APP_LIST_ID, 4, getResources().getString(R.string.pcview_menu_app_list));
         }
 
+        if (computer.details.pairState == PairState.PAIRED || computer.details.serverCert != null) {
+            if (computer.details.state != ComputerDetails.State.ONLINE || PreferenceConfiguration.readPreferences(this).autoLaunchDesktop) {
+                menu.add(Menu.NONE, LIBRARY_ID, 3, getString(R.string.xrl_all));
+            }
+            WiredLink link = WiredLink.requestFor(computer.details.uuid);
+            if (WiredLink.supported() && computer.details.serverCert != null) {
+                menu.add(Menu.NONE, WIRED_ID, 4, getString(R.string.usb_title)
+                        + (link == null ? "" : " · " + link.status()));
+            }
+            menu.add(Menu.NONE, CALIBRATE_ID, 4, (link == null ? "" : "USB · ") + getString(R.string.cal_title));
+        }
         menu.add(Menu.NONE, TEST_NETWORK_ID, 5, getResources().getString(R.string.pcview_menu_test_network));
         menu.add(Menu.NONE, DELETE_ID, 6, getResources().getString(R.string.pcview_menu_delete_pc));
         menu.add(Menu.NONE, VIEW_DETAILS_ID, 7,  getResources().getString(R.string.pcview_menu_details));
@@ -607,14 +650,14 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         }).start();
     }
 
-    private void doWakeOnLan(final ComputerDetails computer) {
+    static void doWakeOnLan(android.app.Activity owner, final ComputerDetails computer) {
         if (computer.state == ComputerDetails.State.ONLINE) {
-            Toast.makeText(PcView.this, getResources().getString(R.string.wol_pc_online), Toast.LENGTH_SHORT).show();
+            Toast.makeText(owner, owner.getResources().getString(R.string.wol_pc_online), Toast.LENGTH_SHORT).show();
             return;
         }
 
         if (computer.macAddress == null) {
-            Toast.makeText(PcView.this, getResources().getString(R.string.wol_no_mac), Toast.LENGTH_SHORT).show();
+            Toast.makeText(owner, owner.getResources().getString(R.string.wol_no_mac), Toast.LENGTH_SHORT).show();
             return;
         }
 
@@ -624,16 +667,16 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                 String message;
                 try {
                     WakeOnLanSender.sendWolPacket(computer);
-                    message = getResources().getString(R.string.wol_waking_msg);
-                } catch (IOException e) {
-                    message = getResources().getString(R.string.wol_fail);
+                    message = owner.getResources().getString(R.string.wol_waking_msg);
+                } catch (IOException | IllegalArgumentException e) {
+                    message = owner.getResources().getString(R.string.wol_fail);
                 }
 
                 final String toastMessage = message;
-                runOnUiThread(new Runnable() {
+                owner.runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        Toast.makeText(PcView.this, toastMessage, Toast.LENGTH_LONG).show();
+                        Toast.makeText(owner, toastMessage, Toast.LENGTH_LONG).show();
                     }
                 });
             }
@@ -693,7 +736,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     }
 
     private void doAppList(ComputerDetails computer, boolean newlyPaired, boolean showHiddenGames) {
-        if (computer.state == ComputerDetails.State.OFFLINE) {
+        if (computer.state == ComputerDetails.State.OFFLINE && computer.serverCert == null) {
             Toast.makeText(PcView.this, getResources().getString(R.string.error_pc_offline), Toast.LENGTH_SHORT).show();
             return;
         }
@@ -771,6 +814,18 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         AdapterContextMenuInfo info = (AdapterContextMenuInfo) item.getMenuInfo();
         final ComputerObject computer = (ComputerObject) pcGridAdapter.getItem(info.position);
         switch (item.getItemId()) {
+            case WIRED_ID:
+                WiredDialog.show(this, computer.details);
+                return true;
+            case CALIBRATE_ID:
+                if (managerBinder != null) {
+                    Intent intent = new Intent(this, CalibrationActivity.class);
+                    ServerHelper.putComputer(intent, computer.details, managerBinder.getUniqueId());
+                    startActivity(intent);
+                } else {
+                    Toast.makeText(this, R.string.error_manager_not_running, Toast.LENGTH_LONG).show();
+                }
+                return true;
             case PAIR_ID:
                 doPair(computer.details);
                 return true;
@@ -780,7 +835,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                 return true;
 
             case WOL_ID:
-                doWakeOnLan(computer.details);
+                doWakeOnLan(this, computer.details);
                 return true;
 
             case DELETE_ID:
@@ -800,6 +855,9 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                 }, null);
                 return true;
 
+            case LIBRARY_ID:
+                doAppList(computer.details, false, false);
+                return true;
             case FULL_APP_LIST_ID:
                 doAppList(computer.details, false, true);
                 return true;
@@ -848,6 +906,15 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     
     private void removeComputer(ComputerDetails details) {
         managerBinder.removeComputer(details);
+        com.limelight.launcher.Library.remove(this, details.uuid);
+        com.limelight.preferences.DesktopLayouts.remove(this, details.uuid);
+        com.limelight.preferences.StreamProfile.remove(this, details.uuid);
+        com.limelight.binding.video.DiagnosticSession.remove(this, details.uuid);
+        WiredLink.forget(this, details.uuid);
+        for (boolean usb : new boolean[]{false, true}) {
+            PcCalibration calibration = PcCalibration.open(this, details.uuid, usb);
+            if (calibration != null) calibration.reset();
+        }
 
         new DiskAssetLoader(this).deleteAssetsForComputer(details.uuid);
 
@@ -879,6 +946,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     }
     
     private void updateComputer(ComputerDetails details) {
+        if (inForeground && !freezeUpdates) WiredLink.restore(this, details);
         ComputerObject existingEntry = null;
 
         for (int i = 0; i < pcGridAdapter.getCount(); i++) {

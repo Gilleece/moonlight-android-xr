@@ -36,7 +36,10 @@
 #include <openxr/openxr_platform.h>
 
 #include "xr_math.h"
+#include "xr_desktop.h"
 #include "xr_shared.h"
+#include "xr_diagnostics.h"
+#include "xr_deck.h"
 #include "xr_depthmap.h"
 #include "xr_roommesh.h"
 #include "xr_layout.h"
@@ -50,6 +53,7 @@
 #include "xr_controller.h"
 #include "xr_headaim.h"
 #include "xr_gamepad.h"
+#include "xr_pad_profile.h"
 #include "xr_videoproj.h"
 
 #define TAG "moonlight-xr"
@@ -136,10 +140,6 @@ static inline int64_t nowNs(void) {
 #define VR_BUTTON_LEFT   0x1
 #define VR_BUTTON_RIGHT  0x2
 #define VR_BUTTON_MIDDLE 0x4
-
-// Grab thresholds for the grip, and the range a resize is allowed to reach
-#define SCREEN_MIN_WIDTH 0.8f
-#define SCREEN_MAX_WIDTH 8.0f
 
 // What the ray is over, and the handles' sizes and hover zones, are in
 // xr_layout.h with the hover test that reads them
@@ -833,6 +833,11 @@ typedef struct {
     GLuint oesTexture;
     GLuint program;
     GLint texMatrixUniform;
+    GLint cropUniform, shapeUniform, keyGreenUniform, edgeGuardUniform, reducedUniform;
+    float cropLeft, cropTop, cropWidth, cropHeight, aspectOverride, cornerRadius;
+    int edgeless, greenKey, smoothGlow, wristEnabled, stabiliseDepth, edgeGuard;
+    int autoQuality, reducedQuality, qualityPressure;
+    int roomDrawWidth, roomDrawHeight;
     GLint disparityUniform;
     GLint tintUniform;
     GLint barTestUniform;
@@ -879,6 +884,7 @@ typedef struct {
     int sessionEnds;
     XrTime predictedDisplayTime;
     int shouldRender;
+    int videoFramePending;
     int everRendered;
     // Frames submitted while focused. Passthrough waits for the first one, see
     // the blend mode choice in nativeEndFrame.
@@ -943,6 +949,7 @@ typedef struct {
     uint32_t toastImageCount;
     XrSwapchainImageOpenGLESKHR* toastImages;
     int toastArtReady;
+    int recoveryHeld;
     int toastDrawnKind;
     int toastDrawnArg;
     Fade toastFade;
@@ -968,6 +975,7 @@ typedef struct {
     // The session's first rate has landed with focus, so a change from here
     // on goes on the toast; the one it starts on never does
     int rateSettled;
+    int rateNotices;
     // The rate the warp was stepped down to, 0 while it has not been, kept
     // for the session so switching the 3D off and on does not try again
     float warpRateHeld;
@@ -1084,6 +1092,16 @@ typedef struct {
     // offer a pointer pose of their own
     XrPosef handRay[HAND_COUNT];
     int handRayValid[HAND_COUNT];
+    int wristVisible;
+    XrPosef wristPose;
+    int64_t palmSince[HAND_COUNT];
+    XrPosef lastHandPose[HAND_COUNT], pinchAnchor[HAND_COUNT];
+    int64_t handPoseAt[HAND_COUNT], anchoredUntil[HAND_COUNT], gazeRestNs;
+    XrQuaternionf gazeRestDirection;
+    int panelDrag, panelHand;
+    XrPosef panelOrigin;
+    XrQuaternionf panelAim;
+    XrVector3f panelPivot;
     PFN_xrCreateHandTrackerEXT pfnCreateHandTracker;
     PFN_xrDestroyHandTrackerEXT pfnDestroyHandTracker;
     PFN_xrLocateHandJointsEXT pfnLocateHandJoints;
@@ -1253,6 +1271,8 @@ typedef struct {
     // degree and the dead zone in degrees a second, in the preferences' whole
     // units; the head as last measured; and the controller's pointer as last
     // fed while head aim is on. Only acts with the screen locked to the head.
+    int headPointerSetting;
+    int headPointerPaused;
     int headAimSetting;
     int headAimFlipped;
     int headAimSensitivity;
@@ -1282,9 +1302,18 @@ typedef struct {
     // panels to be put away now the controllers have gone to the pad; and
     // what the log last said about it
     int padMode;
+    int motionMode, pointerBlocked, inputInterrupted;
+    MotionConfig motionConfig;
+    MotionAim motion;
+    PadHand padSeen[HAND_COUNT];
+    int secondaryHand;  // -1 for two pointers, otherwise HAND_LEFT or HAND_RIGHT
+    int secondaryHeld;
+    int secondaryBlocked;
     float padDeadzone;
     int padShortcut;
     PadToggle padToggle;
+    PadProfile padProfile;
+    PadPlay play;
     PadChord padChord;
     int padGrip[HAND_COUNT];
     PadHand padRead[HAND_COUNT];
@@ -1420,6 +1449,7 @@ typedef struct {
     // Where the screen actually is. Seeded from the distance and width
     // preferences and then owned by the grab, so moving it does not fight the
     // sliders. Touching either slider puts it back under their control.
+    Desktop desktop;
     XrPosef screenPose;
     float screenWidth;
     float screenRadius;
@@ -1510,6 +1540,8 @@ typedef struct {
     int cogButtonReady;
     int cogThumbReady;
     int cogOpen;
+    Diagnostics diagnostics;
+    Deck deck;
     int cogTab;
     int cogButtonHot;
     // Which slider is being dragged and by which hand, -1 for none. The drag
@@ -1578,7 +1610,9 @@ typedef struct {
     int kbState;
     // Ctrl, Alt and Win as lit on the keyboard, KB_MOD_ bits, which Java holds
     // down on the host for as long as they stay lit
-    int kbMods;
+    int kbMods, kbCaps;
+    int64_t kbShiftTime;
+    KeyRepeat kbRepeats[SRC_COUNT];
     // The key under the ray, or -1, and whether it is being held down
     int kbHoverKey;
     int kbKeyDown;
@@ -1725,6 +1759,33 @@ typedef struct {
     long overlayGpuSamples;
 } XrCtx;
 
+static inline float streamAspect(const XrCtx* ctx) {
+    if (ctx->aspectOverride > 0) return 1.0f / ctx->aspectOverride;
+    float aspect = videoInputAspect(ctx->stereoMode, ctx->drawnEyes, ctx->videoWidth, ctx->videoHeight);
+    return ctx->cropWidth > 0 ? aspect * ctx->cropHeight / ctx->cropWidth : aspect;
+}
+
+static inline DesktopLayout* activeLayout(XrCtx* ctx) {
+    return &ctx->desktop.layouts[ctx->desktop.slot - 1];
+}
+
+static inline DesktopRegion screenRegion(XrCtx* ctx, int i) {
+    return desktopRegion(&ctx->desktop, i, ctx->videoWidth, streamAspect(ctx), ctx->cylinderSupported);
+}
+
+// Existing handles and panels follow the screen being adjusted.
+static inline float videoAspect(XrCtx* ctx) {
+    if (!ctx->desktop.slot) return streamAspect(ctx);
+    DesktopRegion r = screenRegion(ctx, activeLayout(ctx)->selected);
+    return r.height / r.screen.width;
+}
+
+void desktopSwitch(XrCtx* ctx, int slot);
+void desktopSelect(XrCtx* ctx, int index);
+void desktopSync(XrCtx* ctx);
+void desktopShowSelected(XrCtx* ctx);
+void desktopResetSelected(XrCtx* ctx);
+
 typedef void (*PFNGENQUERIESEXT)(GLsizei, GLuint*);
 typedef void (*PFNBEGINQUERYEXT)(GLenum, GLuint);
 typedef void (*PFNENDQUERYEXT)(GLenum);
@@ -1827,6 +1888,7 @@ XrPosef cogPanelPose(XrCtx* ctx, float* outWidth, float* outHeight);
 XrPosef kbPanelPose(XrCtx* ctx, float* outWidth, float* outHeight);
 int kbKeyAt(XrCtx* ctx, float u, float v);
 int headAimCanAct(XrCtx* ctx);
+int headControlOn(XrCtx* ctx);
 void setHeadAimOn(XrCtx* ctx, int on, const char* from);
 void setPadMode(XrCtx* ctx, int on, const char* from);
 const char* padShortcutName(int shortcut);
@@ -1846,7 +1908,7 @@ void cogApplySlider(XrCtx* ctx, int face, int slider, float pu);
 int cogOptionCells(int option);
 int cogOptionValue(XrCtx* ctx, int option, int headLocked);
 int cogApplyOption(XrCtx* ctx, int option, int cell);
-int cogRowCells(int face, int row);
+int cogRowCells(XrCtx* ctx, int face, int row);
 int cogRoomCellValue(XrCtx* ctx, int row);
 void cogApplyRoomCell(XrCtx* ctx, int row, int cell, float* out);
 int cogCellInForce(XrCtx* ctx, int face, int row);

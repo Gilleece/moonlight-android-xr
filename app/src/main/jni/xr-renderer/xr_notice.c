@@ -96,6 +96,8 @@ int noticeGroup(int kind) {
         case TOAST_HEAD_AIM_ON:
             return TOAST_HEAD_AIM_OFF;
         case TOAST_GAMEPAD_MODE:
+        case TOAST_MOTION_MODE:
+        case TOAST_MOTION_TUNE:
         case TOAST_POINTER_MODE:
             return TOAST_GAMEPAD_MODE;
         default:

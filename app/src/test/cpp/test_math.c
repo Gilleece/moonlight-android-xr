@@ -433,7 +433,52 @@ static void testRecentre(void) {
     CHECK_NEAR(quatAgreement(squared.orientation, ahead.orientation), 1.0, 1e-6);
 }
 
+// Pixel centres of launcher controls, from either hand below eye level.
+// Compute the physical target independently of the projection helper.
+static void testLauncherPanel(void) {
+    const XrPosef screen = { identity(), { 0, 0, -1.6f } };
+    const int controls[][2] = {
+        { 1280, 65 }, { 135, 545 }, { 255, 390 }, { 1340, 834 }, { 99, 834 }
+    };
+    for (int hand = -1; hand <= 1; hand += 2) {
+        for (size_t i = 0; i < sizeof(controls) / sizeof(controls[0]); i++) {
+            float x = controls[i][0], y = controls[i][1];
+            XrPosef aim = { identity(), { hand * 0.3f, -0.42f, -0.36f } };
+            Vec3 delta = { (x - 720) * 1.68f / 1440 - aim.position.x,
+                           (450 - y) * 1.05f / 900 - aim.position.y,
+                           screen.position.z - aim.position.z };
+            Vec3 dir = vecNorm(delta), forward = { 0, 0, -1 };
+            aim.orientation = axisAngleQuat(vecNorm(vecCross(forward, dir)), acosf(vecDot(forward, dir)));
+            float u = -1, v = -1;
+            CHECK(screenProject(aim, screen, 1.68f, 1.05f, 0, 0, &u, &v));
+            CHECK_NEAR(u * 1440, x, 0.01f);
+            CHECK_NEAR(v * 900, y, 0.01f);
+        }
+    }
+}
+
+static void testSessionOptions(void) {
+    XrPosef head = { .orientation = {0, 0, 0, 1} };
+    XrPosef badge;
+    XrVector3f wrist = {0, 0, -0.4f};
+    XrVector3f index = {0.025f, 0.08f, -0.4f};
+    XrVector3f little = {-0.025f, 0.08f, -0.4f};
+    CHECK(wristFacing(head, wrist, index, little, 1, &badge));
+    CHECK(wristFacing(head, wrist, little, index, 0, &badge));
+    CHECK(!wristFacing(head, wrist, little, index, 1, &badge));
+    CHECK(!wristFacing(head, wrist, index, index, 1, &badge));
+    XrPosef panel = { .position = {0, 0, -2}, .orientation = {0, 0, 0, 1} };
+    XrQuaternionf turn = axisAngleQuat((Vec3){0, 1, 0}, 0.01f);
+    CHECK(aimNear(head.orientation, turn));
+    CHECK(!aimNear(head.orientation, axisAngleQuat((Vec3){0, 1, 0}, 0.2f)));
+    for (int i = 0; i < 628; i++) panel = orbitPanel(panel, head.position, turn);
+    CHECK_NEAR(hypotf(panel.position.x, panel.position.z), 2.0f, 0.0002f);
+    CHECK_NEAR(panel.position.x, 0.0f, 0.01f);
+}
+
 int main(void) {
+    testSessionOptions();
+    testLauncherPanel();
     testVectors();
     testQuaternions();
     testEuroFilter();

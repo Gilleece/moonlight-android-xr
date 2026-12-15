@@ -26,7 +26,7 @@ public class CogRowsTest {
         assertEquals(8, COG_OPTION_CONTROLLERS);
         assertEquals(9, COG_OPTION_CLICK_SOUND);
         assertEquals(12, COG_OPTION_COUNT);
-        assertEquals(2, COG_GAMEPAD_CELLS);
+        assertEquals(4, COG_GAMEPAD_CELLS);
         assertEquals(COG_OPTION_COUNT, COG_DISPLAY_SLIDER_ROW);
         assertEquals(14, SETTING_POINTER_SLEEP);
         assertEquals(15, SETTING_CLICK_SOUND);
@@ -83,9 +83,12 @@ public class CogRowsTest {
         assertTrue(XrPanels.cogRowV(COG_TAB_SCREEN, COG_SCREEN_ROW_COUNT - 1)
                 + COG_SCREEN_ROW_HALF < COG_RESET_T);
         // Two more sheets for a screen not locked to the head, after the room's
-        assertEquals(COG_ART_ROOM_ABOUT + 1, COG_ART_SCREEN_WORLD);
+        assertEquals(COG_ART_ROOM_ABOUT + 1, COG_ART_ROOM_DESKTOP);
+        assertEquals(COG_ART_ROOM_DESKTOP + 1, COG_ART_SCREEN_WORLD);
         assertEquals(COG_ART_SCREEN_WORLD + 1, COG_ART_DISPLAY_WORLD);
-        assertEquals(COG_ART_DISPLAY_WORLD + 1, COG_ART_COUNT);
+        assertEquals(COG_ART_DISPLAY_WORLD + 1, COG_ART_DESKTOP_TWO);
+        assertEquals(COG_ART_DESKTOP_TWO + 1, COG_ART_DESKTOP_THREE);
+        assertEquals(COG_ART_DESKTOP_THREE + 1, COG_ART_COUNT);
     }
 
     @Test

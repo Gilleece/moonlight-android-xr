@@ -74,6 +74,8 @@ typedef struct {
 
 // A step towards this map's lo and hi, or the two taken as they are when the
 // range holds nothing yet or tau is 0
+void depthStableBlend(float* avg, const float* values, int count, float alpha, float scale);
+
 void depthRangeStep(DepthRange* r, float lo, float hi, float dtSec, float tauSec);
 
 // One over the span, held to at least depthSpanFloor(lo): the two ends are

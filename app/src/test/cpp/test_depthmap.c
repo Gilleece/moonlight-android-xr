@@ -781,7 +781,18 @@ static void testResetsInPipeline(void) {
     CHECK(got[5] == 0 && got[6] == 0);
 }
 
+static void testSessionOptions(void) {
+    float prev[] = {0.2f, 0.3f, 0.5f, NAN};
+    float now[] = {0.21f, 0.8f, NAN, 1.0f};
+    depthStableBlend(prev, now, 4, 0.8f, 1.0f);
+    CHECK(prev[0] > 0.2f && prev[0] < 0.205f);
+    CHECK_NEAR(prev[1], 0.8f, 1e-5);
+    CHECK_NEAR(prev[2], 0.5f, 1e-5);
+    CHECK_NEAR(prev[3], 1.0f, 1e-5);
+}
+
 int main(void) {
+    testSessionOptions();
     testRobustRange();
     testLowPass();
     testLowPassRect();

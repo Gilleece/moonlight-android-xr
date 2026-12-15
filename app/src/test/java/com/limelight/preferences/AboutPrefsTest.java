@@ -24,7 +24,7 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * The About category that ends the settings: the version and commit, the
- * update check, the licence and the report, in every language. Ko-fi is not
+ * release guide, the update check, the licence and the report, in every language. Ko-fi is not
  * among them: it is in the session, on the About tab's sheet.
  */
 public class AboutPrefsTest {
@@ -77,17 +77,22 @@ public class AboutPrefsTest {
     }
 
     @Test
-    public void itIsTheLastCategoryWithItsFourRows() throws Exception {
+    public void itIsTheLastCategoryWithItsSixRows() throws Exception {
         Element about = about();
         assertEquals("PreferenceCategory", about.getTagName());
         assertEquals("category_about", key(about));
         assertEquals("@string/category_about", about.getAttributeNS(ANDROID, "title"));
         List<Element> rows = children(about);
-        assertEquals(4, rows.size());
+        assertEquals(6, rows.size());
         assertEquals("pref_about_version", key(rows.get(0)));
-        assertEquals("checkbox_check_updates", key(rows.get(1)));
-        assertEquals("pref_about_licence", key(rows.get(2)));
-        assertEquals("pref_bug_report", key(rows.get(3)));
+        assertEquals("pref_whats_new", key(rows.get(1)));
+        assertEquals("false", rows.get(1).getAttributeNS(ANDROID, "persistent"));
+        assertEquals("checkbox_check_updates", key(rows.get(2)));
+        assertEquals("pref_about_licence", key(rows.get(3)));
+        assertEquals("pref_about_edgepad", key(rows.get(4)));
+        assertEquals(WEB, rows.get(4).getTagName());
+        assertTrue(rows.get(4).getAttribute("url").endsWith("edgepad-models-2026-10-08"));
+        assertEquals("pref_bug_report", key(rows.get(5)));
     }
 
     @Test
@@ -111,7 +116,7 @@ public class AboutPrefsTest {
 
     @Test
     public void theLicenceOpensOnGitHub() throws Exception {
-        Element licence = children(about()).get(2);
+        Element licence = children(about()).get(3);
         assertEquals(WEB, licence.getTagName());
         assertEquals("https://github.com/Gilleece/moonlight-android-xr/blob/master/LICENSE.txt",
                 licence.getAttribute("url"));
@@ -122,7 +127,7 @@ public class AboutPrefsTest {
 
     @Test
     public void theReportMovedHereAndNowhereElse() throws Exception {
-        Element report = children(about()).get(3);
+        Element report = children(about()).get(5);
         assertEquals("Preference", report.getTagName());
         assertEquals("@string/title_bug_report", report.getAttributeNS(ANDROID, "title"));
         int seen = 0;

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <gradient android:angle="315" android:startColor="@color/moon_purple"
+        android:centerColor="@color/moon_active" android:endColor="#443084" />
+    <stroke android:width="2dp" android:color="@color/moon_lavender" />
+    <corners android:radius="14dp" />
+</shape>

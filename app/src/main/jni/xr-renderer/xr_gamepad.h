@@ -60,6 +60,9 @@ typedef struct {
     int menu;
 } PadHand;
 
+// Buttons in binding order, with hysteresis for the trigger and stick.
+int secondaryButtons(const PadHand* hand, int previous);
+
 // The pad as Moonlight sends it
 typedef struct {
     // PAD_ bits from xr_shared.h
@@ -97,6 +100,13 @@ void padMap(const PadHand* left, const PadHand* right, const int gripDown[2], in
             float stickDeadzone, PadState* out);
 
 // Everything let go
+typedef struct {
+    int menu, used, blocked;
+    int64_t startUntil;
+} PadMenu;
+
+void padMenuStep(PadMenu* state, const PadHand* left, int allowed, int64_t now, PadState* pad);
+
 void padRest(PadState* s);
 int padAtRest(const PadState* s);
 int padSame(const PadState* a, const PadState* b);
@@ -202,6 +212,10 @@ void padChordReset(PadChord* c, int parts);
 // chord at the bumper's press, held down to its release. Returns a
 // PAD_CHORD_ value; FIRED is the frame to switch.
 int padChordStep(PadChord* c, const PadHand* left, const PadHand* right, int64_t nowNs);
+
+// A lower custom threshold must be held back from its first visible sample.
+int padChordThresholds(PadChord* c, const PadHand* left, const PadHand* right, int64_t nowNs,
+                       float lt, float rt);
 
 // A part's reading as the pad and the pointer take it this frame: 0 held back,
 // its peak replayed, or the reading as it is

@@ -435,7 +435,7 @@ void runGlowRender(XrCtx* ctx) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, norm ? ctx->glowEdgeTexture : ctx->ambiTexture);
     glUniform1f(ctx->glowIntensityUniform, level);
-    glUniform1f(ctx->glowBlurUniform, norm ? 1.0f : 0.0f);
+    glUniform1f(ctx->glowBlurUniform, ctx->smoothGlow ? 2.0f : norm ? 1.0f : 0.0f);
 
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, VERTEX_DATA);
     glEnableVertexAttribArray(0);

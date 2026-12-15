@@ -16,6 +16,8 @@ import org.jcodec.codecs.h264.io.model.VUIParameters;
 import com.limelight.BuildConfig;
 import com.limelight.FileLog;
 import com.limelight.LimeLog;
+import com.limelight.calibration.Mode;
+import com.limelight.calibration.StreamSample;
 import com.limelight.R;
 import com.limelight.nvstream.av.video.VideoDecoderRenderer;
 import com.limelight.nvstream.jni.MoonBridge;
@@ -71,7 +73,16 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private int videoFormat;
     private SurfaceHolder renderTarget;
     private GlPassthroughRenderer glPassthrough;
-    private XrRenderer xrRenderer;
+    private volatile XrRenderer xrRenderer;
+    // During recovery Game owns the session across multiple codec lifetimes.
+    private volatile boolean retainedXr;
+
+    public boolean isXrRetained() { return retainedXr; }
+
+    public void retainXrRenderer(XrRenderer renderer) {
+        retainedXr = true;
+        xrRenderer = renderer;
+    }
     private volatile boolean xrRendererStopped;
     private volatile boolean stopping;
     private CrashListener crashListener;
@@ -131,7 +142,32 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private int numFramesIn;
     private int numFramesOut;
 
-    private MediaCodecInfo findAvcDecoder() {
+    private StreamSample sample;
+
+    private boolean calibration;
+
+    // Observing playback must not opt into the probe's non-fatal error path.
+    public void measureInto(StreamSample sample, boolean calibration) {
+        this.calibration = calibration;
+        this.sample = sample;
+    }
+
+    public static boolean canDecode(Mode mode) {
+        try {
+            MediaCodecInfo info = mode.codec == Mode.Codec.AVC ? findAvcDecoder()
+                    : MediaCodecHelper.findProbableSafeDecoder(mode.codec.mime, -1);
+            if (info == null || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && info.isSoftwareOnly())) {
+                return false;
+            }
+            MediaCodecInfo.VideoCapabilities caps = info.getCapabilitiesForType(mode.codec.mime).getVideoCapabilities();
+            return caps != null && caps.areSizeAndRateSupported(mode.width, mode.height, mode.fps)
+                    && caps.getBitrateRange().contains(mode.kbps * 1000);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static MediaCodecInfo findAvcDecoder() {
         MediaCodecInfo decoder = MediaCodecHelper.findProbableSafeDecoder("video/avc", MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
         if (decoder == null) {
             decoder = MediaCodecHelper.findFirstDecoder("video/avc");
@@ -766,6 +802,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         this.initialHeight = height;
         this.videoFormat = format;
         this.refreshRate = redrawRate;
+        if (sample != null) sample.negotiated(format, width, height, redrawRate);
 
         return initializeDecoder(false);
     }
@@ -884,7 +921,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                             reportedCrash = true;
                             crashListener.notifyCrash(e);
                         }
-                        throw new RendererException(this, e);
+                        if (!calibration) throw new RendererException(this, e);
+                        stopping = true;
+                        codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
                     }
                 }
 
@@ -1016,7 +1055,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         reportedCrash = true;
                         crashListener.notifyCrash(initialException);
                     }
-                    throw initialException;
+                    if (!calibration) throw initialException;
+                    stopping = true;
                 }
             }
             else {
@@ -1055,6 +1095,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     videoDecoder.releaseOutputBuffer(nextOutputBuffer, frameTimeNanos);
 
                     lastRenderedFrameTimeNanos = frameTimeNanos;
+                    if (sample != null) sample.released();
                     activeWindowVideoStats.totalFramesRendered++;
                 } catch (IllegalStateException ignored) {
                     try {
@@ -1112,6 +1153,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                             int lastIndex = outIndex;
 
                             numFramesOut++;
+                            if (sample != null) sample.decoded(SystemClock.uptimeMillis() - presentationTimeUs / 1000);
 
                             // Render the latest frame now if frame pacing isn't in balanced mode
                             if (prefs.framePacing != PreferenceConfiguration.FRAME_PACING_BALANCED) {
@@ -1123,6 +1165,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
                                     lastIndex = outIndex;
                                     presentationTimeUs = info.presentationTimeUs;
+                                    if (sample != null) sample.decoded(SystemClock.uptimeMillis() - presentationTimeUs / 1000);
                                 }
 
                                 if (prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MAX_SMOOTHNESS ||
@@ -1137,6 +1180,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                     videoDecoder.releaseOutputBuffer(lastIndex, System.nanoTime());
                                 }
 
+                                if (sample != null) sample.released();
                                 activeWindowVideoStats.totalFramesRendered++;
                             }
                             else {
@@ -1177,6 +1221,15 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 case MediaCodec.INFO_OUTPUT_FORMAT_CHANGED:
                                     LimeLog.info("Output format changed");
                                     outputFormat = videoDecoder.getOutputFormat();
+                                    if (sample != null) {
+                                        if (outputFormat.containsKey("crop-right") && outputFormat.containsKey("crop-left")
+                                                && outputFormat.containsKey("crop-bottom") && outputFormat.containsKey("crop-top")) {
+                                            sample.outputSize(outputFormat.getInteger("crop-right") - outputFormat.getInteger("crop-left") + 1,
+                                                    outputFormat.getInteger("crop-bottom") - outputFormat.getInteger("crop-top") + 1);
+                                        } else if (outputFormat.containsKey(MediaFormat.KEY_WIDTH) && outputFormat.containsKey(MediaFormat.KEY_HEIGHT)) {
+                                            sample.outputSize(outputFormat.getInteger(MediaFormat.KEY_WIDTH), outputFormat.getInteger(MediaFormat.KEY_HEIGHT));
+                                        }
+                                    }
                                     LimeLog.info("New output format: " + outputFormat);
                                     break;
                                 default:
@@ -1253,7 +1306,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     reportedCrash = true;
                     crashListener.notifyCrash(decoderHungException);
                 }
-                throw new RendererException(this, decoderHungException);
+                if (!calibration) throw new RendererException(this, decoderHungException);
+                stopping = true;
             }
 
             return false;
@@ -1278,7 +1332,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         if (glPassthrough != null) {
             glPassthrough.prepareForStop();
         }
-        if (xrRenderer != null) {
+        if (!retainedXr && xrRenderer != null) {
             xrRenderer.prepareForStop();
         }
 
@@ -1342,13 +1396,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     @Override
     public void cleanup() {
-        videoDecoder.release();
+        if (videoDecoder != null) videoDecoder.release();
 
         if (glPassthrough != null) {
             glPassthrough.cleanup();
             glPassthrough = null;
         }
-        if (xrRenderer != null) {
+        if (!retainedXr && xrRenderer != null) {
             xrRenderer.cleanup();
             xrRenderer = null;
         }
@@ -1741,6 +1795,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         activeWindowVideoStats.maxHostProcessingLatency = (char) Math.max(activeWindowVideoStats.maxHostProcessingLatency, frameHostProcessingLatency);
         activeWindowVideoStats.totalHostProcessingLatency += frameHostProcessingLatency;
 
+        if (sample != null) sample.received(frameNumber, decodeUnitLength);
         activeWindowVideoStats.totalFramesReceived++;
         activeWindowVideoStats.totalFrames++;
 
@@ -1796,7 +1851,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 reportedCrash = true;
                 crashListener.notifyCrash(exception);
             }
-            throw new RendererException(this, exception);
+            if (!calibration) throw new RendererException(this, exception);
+            stopping = true;
+            return MoonBridge.DR_NEED_IDR;
         }
 
         // Copy data from our buffer list into the input buffer

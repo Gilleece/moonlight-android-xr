@@ -24,7 +24,7 @@ public final class XrDoffHold {
         // The headset is back on: sound and input again
         void onDoffResume();
 
-        // The minute is up: end the stream as the exit button ends it
+        // Release the transport. Recovery may wait for both return signals.
         void onDoffExpired();
     }
 
@@ -51,7 +51,11 @@ public final class XrDoffHold {
     };
 
     public XrDoffHold(boolean enabled, Owner owner) {
-        this.grace = new XrDoffGrace(enabled);
+        this(enabled, false, owner);
+    }
+
+    public XrDoffHold(boolean enabled, boolean recover, Owner owner) {
+        this.grace = new XrDoffGrace(enabled, recover);
         this.owner = owner;
     }
 
@@ -118,7 +122,7 @@ public final class XrDoffHold {
     private void expired() {
         handler.removeCallbacks(tick);
         FileLog.event(String.format(Locale.ROOT, "stream held %.0f s for the headset and it did "
-                + "not come back, ending the stream", grace.lastHeldMs() / 1000.0));
+                + "not come back, releasing the connection", grace.lastHeldMs() / 1000.0));
         owner.onDoffExpired();
     }
 }

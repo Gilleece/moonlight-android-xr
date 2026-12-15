@@ -1,6 +1,11 @@
 package com.limelight.preferences;
 
+import android.app.AlertDialog;
 import android.content.Context;
+import android.text.InputType;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -30,9 +35,13 @@ import android.view.WindowInsets;
 import com.limelight.BugReportActivity;
 import com.limelight.BuildConfig;
 import com.limelight.FileLog;
+import com.limelight.Game;
 import com.limelight.LimeLog;
 import com.limelight.PcView;
+import com.limelight.launcher.WhatsNew;
+import com.limelight.launcher.WhatsNewActivity;
 import com.limelight.R;
+import com.limelight.binding.input.VrBindings;
 import com.limelight.binding.video.EnvironmentIds;
 import com.limelight.binding.video.MediaCodecHelper;
 import com.limelight.utils.Dialog;
@@ -44,6 +53,8 @@ import java.util.Arrays;
 import java.util.List;
 
 public class StreamSettings extends Activity {
+    public static final String EXTRA_PROFILE_DRAFT = "profile_draft";
+    StreamProfile.Editor pendingProfile;
     private PreferenceConfiguration previousPrefs;
     private int previousDisplayPixelCount;
 
@@ -77,6 +88,19 @@ public class StreamSettings extends Activity {
             }
         });
 
+        if (getIntent().getBooleanExtra(EXTRA_PROFILE_DRAFT, false)) {
+            ((android.widget.TextView)findViewById(R.id.settingsBackLabel)).setText(android.R.string.cancel);
+            findViewById(R.id.settings_back).setContentDescription(getString(android.R.string.cancel));
+            findViewById(R.id.settingsBackLabel).setOnClickListener(v -> finish());
+            View save = findViewById(R.id.profileSave);
+            save.setVisibility(View.VISIBLE);
+            save.setOnClickListener(v -> {
+                if (pendingProfile != null) {
+                    pendingProfile.save();
+                    finish();
+                }
+            });
+        }
         UiHelper.notifyNewRootView(this);
     }
 
@@ -137,6 +161,19 @@ public class StreamSettings extends Activity {
     public static class SettingsFragment extends PreferenceFragment {
         private int nativeResolutionStartIndex = Integer.MAX_VALUE;
         private boolean nativeFramerateShown = false;
+        private boolean refreshProfile;
+
+        @Override public void onResume() {
+            super.onResume();
+            // A visit to the VR editor may have changed the gamepad shortcut.
+            Intent intent = getActivity().getIntent();
+            String host = intent.getStringExtra(Game.EXTRA_PC_UUID);
+            int id = intent.getIntExtra(Game.EXTRA_APP_ID, -1);
+            if (XrProfile.name(host, id) != null) {
+                if (refreshProfile) new ProfileSettings(this, host, id);
+                refreshProfile = true;
+            }
+        }
 
         private void setValue(String preferenceKey, String value) {
             ListPreference pref = (ListPreference) findPreference(preferenceKey);
@@ -174,6 +211,110 @@ public class StreamSettings extends Activity {
 
             pref.setEntries(newEntries);
             pref.setEntryValues(newValues);
+        }
+
+        private EditText dimension(LinearLayout row, String initial, String hint) {
+            EditText field = new EditText(getActivity());
+            field.setInputType(InputType.TYPE_CLASS_NUMBER);
+            field.setText(initial);
+            field.setSelectAllOnFocus(true);
+            field.setHint(hint);
+            field.setContentDescription(hint);
+            row.addView(field, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            return field;
+        }
+
+        private void editResolution(ListPreference pref) {
+            customResolution(pref.getValue(), value -> {
+                if (!value.equals(pref.getValue())) {
+                    if (pref.findIndexOfValue(value) < 0) {
+                        appendPreferenceEntry(pref, value, value);
+                    }
+                    pref.setValue(value);
+                    resetBitrateToDefault(pref.getSharedPreferences(), value, null);
+                    pref.setSummary(value + " · " + getString(R.string.summary_resolution_list));
+                }
+            });
+        }
+
+        interface ResolutionChoice { void selected(String value); }
+
+        void customResolution(String initial, ResolutionChoice accept) {
+            LinearLayout row = new LinearLayout(getActivity());
+            int pad = (int)(24 * getResources().getDisplayMetrics().density);
+            row.setPadding(pad, 0, pad, 0);
+            String[] size = initial.split("x");
+            EditText width = dimension(row, size[0], getString(R.string.title_seekbar_vr_screen_size));
+            TextView times = new TextView(getActivity());
+            times.setText(" × ");
+            row.addView(times);
+            EditText height = dimension(row, size[1], getString(R.string.vr_panel_height));
+            AlertDialog dialog = new AlertDialog.Builder(getActivity())
+                    .setTitle(R.string.custom_resolution)
+                    .setView(row)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show();
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
+                String value = PreferenceConfiguration.customResolution(
+                        width.getText().toString(), height.getText().toString());
+                if (value == null) {
+                    height.setError(getString(R.string.custom_resolution_error));
+                    return;
+                }
+                accept.selected(value);
+                dialog.dismiss();
+            });
+        }
+
+        @Override
+        public boolean onPreferenceTreeClick(PreferenceScreen root, Preference preference) {
+            // Android 15 draws a nested PreferenceScreen's full-screen dialog
+            // under both system bars. Keep the first and last rows reachable.
+            if (Build.VERSION.SDK_INT >= 35 && preference instanceof PreferenceScreen) {
+                android.app.Dialog dialog = ((PreferenceScreen)preference).getDialog();
+                if (dialog != null && dialog.getWindow() != null) {
+                    View decor = dialog.getWindow().getDecorView();
+                    decor.setOnApplyWindowInsetsListener((view, insets) -> {
+                        android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
+                                | WindowInsets.Type.displayCutout());
+                        view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                        return insets;
+                    });
+                    decor.requestApplyInsets();
+                }
+            }
+            return super.onPreferenceTreeClick(root, preference);
+        }
+
+        private void addSecondaryBindings() {
+            PreferenceScreen screen = (PreferenceScreen) findPreference("vr_secondary_bindings");
+            ListPreference hand = new ListPreference(getActivity());
+            hand.setTitle(R.string.vr_secondary_bindings);
+            hand.setKey(VrBindings.SIDE);
+            hand.setEntries(new String[] {getString(R.string.vr_panel_off), "L · X / Y", "R · A / B"});
+            hand.setEntryValues(new String[] {"off", "left", "right"});
+            hand.setDefaultValue("off");
+            hand.setSummary("%s");
+            screen.addPreference(hand);
+
+            List<String> labels = new ArrayList<>();
+            List<String> values = new ArrayList<>();
+            for (int key : VrBindings.choices()) {
+                labels.add(VrBindings.label(getActivity(), key));
+                values.add(Integer.toString(key));
+            }
+            for (int i = 0; i < VrBindings.CONTROLS.length; i++) {
+                ListPreference mapping = new ListPreference(getActivity());
+                mapping.setKey(VrBindings.PREFIX + i);
+                mapping.setTitle(VrBindings.CONTROLS[i]);
+                mapping.setEntries(labels.toArray(new String[0]));
+                mapping.setEntryValues(values.toArray(new String[0]));
+                mapping.setDefaultValue(Integer.toString(VrBindings.DEFAULTS[i]));
+                mapping.setSummary("%s");
+                screen.addPreference(mapping);
+            }
         }
 
         private void addNativeResolutionEntry(int nativeWidth, int nativeHeight, boolean insetsRemoved, boolean portrait) {
@@ -317,7 +458,7 @@ public class StreamSettings extends Activity {
             if (envPref == null || passthroughPref == null) {
                 return;
             }
-            final SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getActivity());
+            final SharedPreferences prefs = envPref.getSharedPreferences();
             envPref.setValue(EnvironmentIds.listValue(prefs));
             envPref.setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
                 @Override
@@ -345,23 +486,41 @@ public class StreamSettings extends Activity {
         public void onCreate(Bundle savedInstanceState) {
             super.onCreate(savedInstanceState);
 
+            Intent intent = getActivity().getIntent();
+            String host = intent.getStringExtra(Game.EXTRA_PC_UUID);
+            int appId = intent.getIntExtra(Game.EXTRA_APP_ID, -1);
+            if (XrProfile.name(host, appId) != null) {
+                new ProfileSettings(this, host, appId);
+                return;
+            }
+            String profile = intent.getStringExtra(XrProfile.EXTRA);
+            if (profile != null && !profile.matches("xr_[a-zA-Z0-9_-]+_[0-9]+")) profile = null;
+            if (profile != null) {
+                XrProfile.create(getActivity(), profile);
+                getPreferenceManager().setSharedPreferencesName(profile);
+            }
             addPreferencesFromResource(R.xml.preferences);
+            XrOptions.add(this);
+            addSecondaryBindings();
             PreferenceScreen screen = getPreferenceScreen();
 
-            // hide on-screen controls category on non touch screen devices
-            if (!getActivity().getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) {
-                PreferenceCategory category =
-                        (PreferenceCategory) findPreference("category_onscreen_controls");
-                screen.removePreference(category);
-            }
+            if (profile == null) {
+                // hide on-screen controls category on non touch screen devices
+                if (!getActivity().getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) {
+                    PreferenceCategory category =
+                            (PreferenceCategory) findPreference("category_onscreen_controls");
+                    screen.removePreference(category);
+                }
 
-            // Hide remote desktop mouse mode on pre-Oreo (which doesn't have pointer capture)
-            // and NVIDIA SHIELD devices (which support raw mouse input in pointer capture mode)
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-                    getActivity().getPackageManager().hasSystemFeature("com.nvidia.feature.shield")) {
-                PreferenceCategory category =
-                        (PreferenceCategory) findPreference("category_input_settings");
-                category.removePreference(findPreference("checkbox_absolute_mouse_mode"));
+                // Hide remote desktop mouse mode on pre-Oreo (which doesn't have pointer capture)
+                // and NVIDIA SHIELD devices (which support raw mouse input in pointer capture mode)
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                        getActivity().getPackageManager().hasSystemFeature("com.nvidia.feature.shield")) {
+                    PreferenceCategory category =
+                            (PreferenceCategory) findPreference("category_input_settings");
+                    category.removePreference(findPreference("checkbox_absolute_mouse_mode"));
+                }
+
             }
 
             // The synthetic depth patterns are development tools. They only
@@ -370,29 +529,57 @@ public class StreamSettings extends Activity {
             final ListPreference depthPref = (ListPreference) findPreference(
                     PreferenceConfiguration.VR_DEPTH_SOURCE_PREF_STRING);
             if (!BuildConfig.DEBUG) {
-                String[] keep = { PreferenceConfiguration.VR_DEPTH_SOURCE_ZIPDEPTH,
-                        PreferenceConfiguration.VR_DEPTH_SOURCE_MIDAS, "off" };
+                String[] keep = { PreferenceConfiguration.VR_DEPTH_SOURCE_EDGEPAD,
+                        PreferenceConfiguration.VR_DEPTH_SOURCE_ZIPDEPTH,
+                        PreferenceConfiguration.VR_DEPTH_SOURCE_MIDAS, "half_sbs", "full_sbs",
+                        "top_bottom", "off" };
                 keepPreferenceEntries(depthPref, keep);
                 // Only reachable by setting it from outside the app, since the
                 // two builds do not share preferences, but a value that is no
                 // longer in the list shows as a blank selection
                 if (!Arrays.asList(keep).contains(depthPref.getValue())) {
-                    depthPref.setValue(PreferenceConfiguration.VR_DEPTH_SOURCE_ZIPDEPTH);
+                    depthPref.setValue(PreferenceConfiguration.DEFAULT_VR_DEPTH_SOURCE);
                 }
             }
-            // MiDaS is not offered on an XR2 Gen 1 headset, and a MiDaS stored
-            // there already runs as ZipDepth, so the list says so
             if (PreferenceConfiguration.isXr2Gen1Headset()) {
-                removeValue(PreferenceConfiguration.VR_DEPTH_SOURCE_PREF_STRING,
-                        PreferenceConfiguration.VR_DEPTH_SOURCE_MIDAS, new Runnable() {
-                    @Override
-                    public void run() {
-                        depthPref.setValue(PreferenceConfiguration.VR_DEPTH_SOURCE_ZIPDEPTH);
-                    }
-                });
+                for (String value : new String[] { PreferenceConfiguration.VR_DEPTH_SOURCE_MIDAS,
+                        PreferenceConfiguration.VR_DEPTH_SOURCE_EDGEPAD }) {
+                    removeValue(PreferenceConfiguration.VR_DEPTH_SOURCE_PREF_STRING, value,
+                            () -> depthPref.setValue(PreferenceConfiguration.VR_DEPTH_SOURCE_ZIPDEPTH));
+                }
             }
 
             bindEnvironmentList();
+            if (profile != null) {
+                PreferenceCategory category = (PreferenceCategory)findPreference("category_vr_settings");
+                category.setTitle(getString(R.string.xr_game_profile) + " · " +
+                        getActivity().getIntent().getStringExtra(com.limelight.Game.EXTRA_APP_NAME));
+                category.removePreference(findPreference("checkbox_enable_vr_mode"));
+                category.removePreference(findPreference("stream_start_input"));
+                for (int i = screen.getPreferenceCount() - 1; i >= 0; i--) {
+                    Preference item = screen.getPreference(i);
+                    if (item != category && !"category_vr_debug".equals(item.getKey())) {
+                        screen.removePreference(item);
+                    }
+                }
+                ((PreferenceCategory)findPreference("category_vr_debug"))
+                        .removePreference(findPreference("list_vr_file_log"));
+                Preference reset = new Preference(getActivity());
+                reset.setTitle(R.string.xr_reset_profile);
+                reset.setSummary(R.string.xr_reset_hint);
+                reset.setOnPreferenceClickListener(item -> {
+                    new AlertDialog.Builder(getActivity()).setTitle(R.string.xr_reset_profile)
+                            .setMessage(R.string.xr_reset_hint)
+                            .setNegativeButton(android.R.string.cancel, null)
+                            .setPositiveButton(android.R.string.ok, (d, which) -> {
+                                screen.getSharedPreferences().edit().clear().apply();
+                                getActivity().finish();
+                            }).show();
+                    return true;
+                });
+                category.addPreference(reset);
+                return;
+            }
 
             // Where the log actually is, which is the first thing anyone
             // sending one in has to be told
@@ -408,6 +595,13 @@ public class StreamSettings extends Activity {
                     ? getString(R.string.about_version_no_commit, BuildConfig.VERSION_NAME)
                     : getString(R.string.about_version, BuildConfig.VERSION_NAME,
                             BuildConfig.GIT_HASH));
+
+            Preference guide = findPreference("pref_whats_new");
+            guide.setTitle(WhatsNew.title(getActivity()));
+            guide.setOnPreferenceClickListener(item -> {
+                startActivity(new Intent(getActivity(), WhatsNewActivity.class));
+                return true;
+            });
 
             findPreference("pref_bug_report").setOnPreferenceClickListener(
                     new Preference.OnPreferenceClickListener() {
@@ -757,22 +951,26 @@ public class StreamSettings extends Activity {
 
             // Add a listener to the FPS and resolution preference
             // so the bitrate can be auto-adjusted
-            findPreference(PreferenceConfiguration.RESOLUTION_PREF_STRING).setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
+            ListPreference resolution = (ListPreference) findPreference(
+                    PreferenceConfiguration.RESOLUTION_PREF_STRING);
+            final int nativeEnd = resolution.getEntryValues().length;
+            if (resolution.findIndexOfValue(resolution.getValue()) < 0) {
+                appendPreferenceEntry(resolution, resolution.getValue(), resolution.getValue());
+            }
+            resolution.setSummary(resolution.getValue() + " · " + getString(R.string.summary_resolution_list));
+            findPreference("edit_resolution").setOnPreferenceClickListener(pref -> {
+                editResolution(resolution);
+                return true;
+            });
+            resolution.setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
                 @Override
                 public boolean onPreferenceChange(Preference preference, Object newValue) {
                     SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(SettingsFragment.this.getActivity());
                     String valueStr = (String) newValue;
 
-                    // Detect if this value is the native resolution option
-                    CharSequence[] values = ((ListPreference)preference).getEntryValues();
-                    boolean isNativeRes = true;
-                    for (int i = 0; i < values.length; i++) {
-                        // Look for a match prior to the start of the native resolution entries
-                        if (valueStr.equals(values[i].toString()) && i < nativeResolutionStartIndex) {
-                            isNativeRes = false;
-                            break;
-                        }
-                    }
+                    int index = resolution.findIndexOfValue(valueStr);
+                    boolean isNativeRes = index >= nativeResolutionStartIndex && index < nativeEnd;
+                    resolution.setSummary(valueStr + " · " + getString(R.string.summary_resolution_list));
 
                     // If this is native resolution, show the warning dialog
                     if (isNativeRes) {

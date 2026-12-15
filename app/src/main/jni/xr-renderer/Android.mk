@@ -4,6 +4,7 @@ include $(CLEAR_VARS)
 
 LOCAL_MODULE := xr-renderer
 LOCAL_SRC_FILES := xr_log.c \
+                   xr_desktop.c \
                    xr_math.c \
                    xr_depthmap.c \
                    xr_atlas.c \
@@ -17,6 +18,8 @@ LOCAL_SRC_FILES := xr_log.c \
                    xr_grade.c \
                    xr_keys.c \
                    xr_controller.c \
+                   xr_pad_profile.c \
+                   xr_motion.c \
                    xr_headaim.c \
                    xr_gamepad.c \
                    xr_videoproj.c \

@@ -1,5 +1,7 @@
 package com.limelight.binding.video;
 
+import static com.limelight.ui.MoonColors.*;
+
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -68,13 +70,13 @@ final class XrPanels {
 
     // The settings panel behind the cog button. Drawn here, placed and dragged
     // natively, so the layout is agreed between the two through the COG_
-    // values in XrShared. Five tabs, a texture each, all uploaded once so
+    // values in XrShared. Six tabs, a texture each, all uploaded once so
     // switching is free, and the sheets a 3d room shows handed over after
     // them, which the native side picks for itself: the Room tab in the first
-    // tab's place, and the other four again with its name over that slot.
+    // tab's place, and the other five again with its name over that slot.
     private static final int[] COG_TABS = { R.string.vr_panel_tab_screen,
             R.string.vr_panel_tab_display, R.string.vr_panel_3d, R.string.vr_panel_tab_picture,
-            R.string.vr_panel_tab_about };
+            R.string.vr_panel_tab_about, R.string.xr_desktop };
     private static final int COG_ROOM_TAB = R.string.vr_panel_tab_room;
     // Screen tab: the six that place the screen, then head aim's two, which
     // only act with the screen locked to the head and are greyed otherwise
@@ -97,7 +99,7 @@ final class XrPanels {
     private static final int COG_ROOM_FIXED_HINT = R.string.vr_panel_fixed_size;
     // Display tab: a label and a row of cells, one of which is in force, and
     // the glow level track under them. Head locked, head aim, the controllers
-    // as pointer or gamepad, pointer sleep, the ray, the controller model and
+    // as pointer, gamepad or motion, pointer sleep, the ray, the controller model and
     // the click sit with the picture rows so the two light rows and the level
     // track they belong with stay together at the bottom. Screen light is the
     // wash the picture throws over a 3d room, which only shows in one, and
@@ -114,10 +116,10 @@ final class XrPanels {
     private static final int[][] COG_OPTION_CELLS = {
             { R.string.vr_panel_off, R.string.vr_panel_normal, R.string.vr_panel_quality },
             { R.string.vr_panel_off, R.string.vr_panel_normal, R.string.vr_panel_quality },
+            { R.string.vr_panel_off, R.string.vr_panel_on, R.string.diag_title },
             { R.string.vr_panel_off, R.string.vr_panel_on },
             { R.string.vr_panel_off, R.string.vr_panel_on },
-            { R.string.vr_panel_off, R.string.vr_panel_on },
-            { R.string.vr_panel_pointer, R.string.vr_panel_gamepad },
+            { R.string.vr_panel_pointer, R.string.vr_panel_gamepad, R.string.motion_mode, R.string.deck_title },
             { R.string.vr_panel_off, R.string.vr_panel_on },
             { R.string.vr_panel_off, R.string.vr_panel_on },
             { R.string.vr_panel_off, R.string.vr_panel_on },
@@ -228,7 +230,7 @@ final class XrPanels {
     private static final Object[][] KB_LABELS_FN = {
             { "Esc", "F1", "F2", "F3", "F4", "F5", "F6", "Ins", "Home", "PgUp" },
             { "Tab", "F7", "F8", "F9", "F10", "F11", "F12", "Del", "End", "PgDn" },
-            { null, null, null, null, null, null, "\u2191", null, null },
+            { R.string.vr_key_shift, "Caps", null, null, null, null, "\u2191", null, null },
             { "?123", R.string.vr_key_ctrl, R.string.vr_key_win, R.string.vr_key_alt, null,
               "\u2190", "\u2193", "\u2192", "Bksp" },
             { "ABC", ",", R.string.vr_key_space, ".", R.string.vr_key_enter,
@@ -239,7 +241,7 @@ final class XrPanels {
               vk(0x2D), vk(0x24), vk(0x21) },
             { 9, vk(0x76), vk(0x77), vk(0x78), vk(0x79), vk(0x7A), vk(0x7B),
               vk(0x2E), vk(0x23), vk(0x22) },
-            { 0, 0, 0, 0, 0, 0, vk(0x26), 0, 0 },
+            { KB_CODE_STICKY_SHIFT, KB_CODE_CAPS, 0, 0, 0, 0, vk(0x26), 0, 0 },
             { KB_CODE_FN, KB_CODE_CTRL, KB_CODE_WIN, KB_CODE_ALT, 0, vk(0x25), vk(0x28), vk(0x27), 8 },
             { KB_CODE_SYMBOLS, ',', 32, '.', 13, KB_CODE_HIDE }
     };
@@ -251,9 +253,9 @@ final class XrPanels {
             KB_CODES_LOWER, KB_CODES_UPPER, KB_CODES_SYMBOLS, KB_CODES_FN
     };
     // The names the held modifiers go by, in KB_MOD_ bit order
-    private static final int[] KB_MOD_BITS = { KB_MOD_CTRL, KB_MOD_ALT, KB_MOD_WIN };
+    private static final int[] KB_MOD_BITS = { KB_MOD_CTRL, KB_MOD_ALT, KB_MOD_WIN, KB_MOD_SHIFT };
     private static final int[] KB_MOD_NAMES =
-            { R.string.vr_key_ctrl, R.string.vr_key_alt, R.string.vr_key_win };
+            { R.string.vr_key_ctrl, R.string.vr_key_alt, R.string.vr_key_win, R.string.vr_key_shift };
 
     // A Windows virtual key code as the keyboard carries it
     private static int vk(int code) {
@@ -272,11 +274,11 @@ final class XrPanels {
     private static final String SPLASH_NAME_XR = "XR";
     // The logo's colours: a navy ground with a purple glow, the disc a light
     // slate, and the two colours of the name
-    private static final int SPLASH_NAVY = 0xFF070B16;
+    private static final int SPLASH_NAVY = NAVY;
     private static final int SPLASH_PURPLE = 0x8B5CF6;
-    private static final int SPLASH_DISC = 0xFFCBD5E1;
-    private static final int SPLASH_WHITE = 0xFFF8FAFC;
-    private static final int SPLASH_LAVENDER = 0xFFC4B5FD;
+    private static final int SPLASH_DISC = MUTED;
+    private static final int SPLASH_WHITE = WHITE;
+    private static final int SPLASH_LAVENDER = LAVENDER;
     // Each row, as fractions of its height: the disc's radius, the gap under
     // it and the name's size, the three centred together with the name's
     // descender left out. The space between Moonlight and XR is a fraction of
@@ -320,7 +322,39 @@ final class XrPanels {
     private final String stereoRow;
     private final String[] pictureRows;
     private final String resetWord;
+    private float panelOpacity = 1;
+    void setPanelOpacity(float opacity) {
+        panelOpacity = Math.max(0.55f, Math.min(1f, opacity));
+    }
+
+    private ByteBuffer panelBuffer(Bitmap bitmap) {
+        if (panelOpacity < 1) {
+            new Canvas(bitmap).drawColor(android.graphics.Color.argb(Math.round(255 * panelOpacity),
+                    0, 0, 0), android.graphics.PorterDuff.Mode.DST_IN);
+        }
+        return toBuffer(bitmap);
+    }
+
     private final String[][][] kbLabels;
+    private final int[][][] layoutCodes = new int[KB_STATE_COUNT][][];
+
+    void setLayout(String layout) {
+        for (int state = 0; state < KB_STATE_COUNT; state++) {
+            layoutCodes[state] = new int[KB_CODES[state].length][];
+            for (int r = 0; r < layoutCodes[state].length; r++) {
+                layoutCodes[state][r] = KB_CODES[state][r].clone();
+            }
+            if (state > KB_STATE_UPPER) continue;
+            String keys = KeyboardLayout.letters(layout, state == KB_STATE_UPPER);
+            for (int i = 0; i < keys.length(); i++) {
+                int row = i < 10 ? 1 : i < 19 ? 2 : i < 26 ? 3 : 0;
+                int col = i < 10 ? i : i < 19 ? i - 10 : i < 26 ? i - 18 : i - 26;
+                layoutCodes[state][row][col] = keys.charAt(i);
+                kbLabels[state][row][col] = String.valueOf(keys.charAt(i));
+            }
+            if ("ja".equals(layout)) kbLabels[state][3][0] = state == 0 ? "2/2" : "1/2";
+        }
+    }
     private final String[] kbModNames;
     private final String exitQuestion;
 
@@ -360,6 +394,7 @@ final class XrPanels {
                 }
             }
         }
+        setLayout("qwerty");
         kbModNames = words(KB_MOD_NAMES);
         exitQuestion = context.getString(EXIT_QUESTION);
     }
@@ -440,7 +475,7 @@ final class XrPanels {
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         canvas.drawColor(0, PorterDuff.Mode.CLEAR);
-        paint.setColor(0xE0141416);
+        paint.setColor(0xe0101225);
         canvas.drawRoundRect(new RectF(1.0f, 1.0f, PICKER_TEX_W - 1.0f, PICKER_TEX_H - 1.0f),
                 radius * 0.6f, radius * 0.6f, paint);
 
@@ -521,7 +556,7 @@ final class XrPanels {
 
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(2.0f);
-            paint.setColor(0x50FFFFFF);
+            paint.setColor(0x9fcbd5e1);
             canvas.drawRoundRect(tile, radius, radius, paint);
             paint.setStyle(Paint.Style.FILL);
 
@@ -535,7 +570,7 @@ final class XrPanels {
             canvas.drawText(name, tile.centerX(), tile.bottom - 15.0f, label);
         }
 
-        ByteBuffer pixels = toBuffer(grid);
+        ByteBuffer pixels = panelBuffer(grid);
         grid.recycle();
         return pixels;
     }
@@ -605,13 +640,19 @@ final class XrPanels {
      * 3D tab's ticks mark the running model's own pair, in the preferences'
      * units.
      */
+    // Default layout for the standalone panel preview.
     ByteBuffer[] buildCogTabs(boolean curveOk, boolean stereoOk, int defaultSeparation,
                               int defaultConvergence) {
+        return buildCogTabs(curveOk, stereoOk, defaultSeparation, defaultConvergence, 0, false);
+    }
+
+    ByteBuffer[] buildCogTabs(boolean curveOk, boolean stereoOk, int defaultSeparation,
+                              int defaultConvergence, int layout, boolean headPointer) {
         ByteBuffer[] sheets = new ByteBuffer[COG_ART_COUNT];
         for (int art = 0; art < COG_ART_COUNT; art++) {
             Bitmap sheet = buildCogSheet(art, curveOk, stereoOk, defaultSeparation,
-                    defaultConvergence);
-            sheets[art] = toBuffer(sheet);
+                    defaultConvergence, layout, headPointer);
+            sheets[art] = panelBuffer(sheet);
             sheet.recycle();
         }
         return sheets;
@@ -635,15 +676,18 @@ final class XrPanels {
     // Last come the screen and display tabs for a screen not locked to the
     // head, with head aim's rows greyed, as the room's display tab has them.
     private Bitmap buildCogSheet(int art, boolean curveOk, boolean stereoOk,
-                                 int defaultSeparation, int defaultConvergence) {
+                                 int defaultSeparation, int defaultConvergence, int layout,
+                                 boolean headPointer) {
         Bitmap bitmap = Bitmap.createBitmap(COG_TEX_W, COG_TEX_H, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
-        boolean inRoom = art >= COG_ART_ROOM && art <= COG_ART_ROOM_ABOUT;
+        boolean inRoom = art >= COG_ART_ROOM && art <= COG_ART_ROOM_DESKTOP;
         boolean aimLive = art == COG_TAB_SCREEN || art == COG_TAB_DISPLAY;
         int tab = art == COG_ART_ROOM_DISPLAY || art == COG_ART_DISPLAY_WORLD ? COG_TAB_DISPLAY
                 : art == COG_ART_ROOM_3D ? COG_TAB_3D
                 : art == COG_ART_ROOM_PICTURE ? COG_TAB_PICTURE
                 : art == COG_ART_ROOM_ABOUT ? COG_TAB_ABOUT
+                : art == COG_ART_ROOM_DESKTOP || art == COG_ART_DESKTOP_TWO
+                        || art == COG_ART_DESKTOP_THREE ? COG_TAB_DESKTOP
                 : art == COG_ART_SCREEN_WORLD ? COG_TAB_SCREEN
                 : inRoom ? COG_TAB_SCREEN : art;
         drawCogChrome(canvas, tab, inRoom);
@@ -654,16 +698,31 @@ final class XrPanels {
             drawCogSliderRows(canvas, curveOk, aimLive);
         }
         else if (tab == COG_TAB_3D) {
-            drawCog3dRows(canvas, stereoOk, defaultSeparation, defaultConvergence);
+            if (layout != 0) {
+                // Packed streams only expose the switch. There is no depth model to tune.
+                Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
+                label.setTextSize(22.0f);
+                label.setColor(Color.WHITE);
+                float y = (COG_ROW_V0 + COG_ROW3D_SWITCH * COG_ROW_STEP) * COG_TEX_H;
+                canvas.drawText(context.getString(layout), 0.06f * COG_TEX_W, COG_ROW_V0 * COG_TEX_H, label);
+                canvas.drawText(stereoRow, 0.06f * COG_TEX_W,
+                        y - (label.ascent() + label.descent()) * 0.5f, label);
+                drawCogCells(canvas, roomSwitch, y, true);
+            } else {
+                drawCog3dRows(canvas, stereoOk, defaultSeparation, defaultConvergence);
+            }
         }
         else if (tab == COG_TAB_PICTURE) {
             drawCogPictureRows(canvas);
+        }
+        else if (tab == COG_TAB_DESKTOP) {
+            drawDesktop(canvas, inRoom, layout != 0, art);
         }
         else if (tab == COG_TAB_ABOUT) {
             drawCogAbout(canvas);
         }
         else {
-            drawCogOptionRows(canvas, aimLive, inRoom ? notInRoom : needsHeadLock);
+            drawCogOptionRows(canvas, aimLive || headPointer, inRoom ? notInRoom : needsHeadLock);
         }
         return bitmap;
     }
@@ -674,7 +733,7 @@ final class XrPanels {
     private void drawCogChrome(Canvas canvas, int tab, boolean inRoom) {
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         canvas.drawColor(0, PorterDuff.Mode.CLEAR);
-        paint.setColor(0xF0141416);
+        paint.setColor(SHEET);
         canvas.drawRoundRect(new RectF(1.0f, 1.0f, COG_TEX_W - 1.0f, COG_TEX_H - 1.0f),
                 32.0f, 32.0f, paint);
 
@@ -689,19 +748,20 @@ final class XrPanels {
             RectF slot = new RectF(i * slotW + 12.0f, 12.0f, (i + 1) * slotW - 12.0f, barB - 8.0f);
 
             if (current) {
-                paint.setColor(0x28FFFFFF);
+                paint.setColor(ACTIVE);
                 canvas.drawRoundRect(slot, 14.0f, 14.0f, paint);
             }
 
-            text.setColor(current ? Color.WHITE : 0x60FFFFFF);
+            text.setColor(current ? WHITE : MUTED);
             String name = inRoom && i == COG_TAB_SCREEN ? cogRoomTab : cogTabs[i];
+            fitWidth(text, name, 25, slot.width());
             canvas.drawText(name, slot.centerX(),
                     slot.centerY() - (text.ascent() + text.descent()) * 0.5f, text);
 
             if (current) {
                 // The underline is what carries at a glance, the fill alone is
                 // too subtle at this size
-                paint.setColor(0xEEFFFFFF);
+                paint.setColor(LAVENDER);
                 canvas.drawRect(slot.left + 24.0f, slot.bottom - 4.0f,
                         slot.right - 24.0f, slot.bottom, paint);
             }
@@ -709,6 +769,39 @@ final class XrPanels {
 
         paint.setColor(0x30FFFFFF);
         canvas.drawRect(20.0f, barB, COG_TEX_W - 20.0f, barB + 2.0f, paint);
+    }
+
+    private static void fitWidth(Paint text, String value, float size, float width) {
+        text.setTextSize(size);
+        float measured = text.measureText(value);
+        if (measured > width) text.setTextSize(size * width / measured);
+    }
+
+    private void drawDesktop(Canvas canvas, boolean room, boolean packed, int art) {
+        Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+        text.setColor(Color.WHITE);
+        if (!room && !packed) {
+            String[] labels = words(new int[]{R.string.vr_panel_preset, R.string.xr_screens, R.string.xr_edit});
+            String[][] cells = {words(new int[]{R.string.xr_single, R.string.xr_work, R.string.xr_gaming}),
+                    {"2", "3"}, art == COG_ART_DESKTOP_TWO ? new String[]{"1", "2"} : new String[]{"1", "2", "3"}};
+            for (int row = 0; row < DESKTOP_ROWS; row++) {
+                boolean enabled = row != DESKTOP_EDIT || art != COG_TAB_DESKTOP;
+                text.setColor(enabled ? Color.WHITE : 0x60ffffff);
+                float y = cogRowV(COG_TAB_DESKTOP, row) * COG_TEX_H;
+                fitWidth(text, labels[row], 24, COG_TEX_W * .34f);
+                canvas.drawText(labels[row], .06f * COG_TEX_W, y - (text.ascent() + text.descent()) / 2, text);
+                drawCogCells(canvas, cells[row], y, enabled);
+            }
+        }
+        text.setTextAlign(Paint.Align.CENTER);
+        int[] lines = packed || room ? new int[]{R.string.xr_regions, packed ? R.string.xr_packed : R.string.xr_room}
+                : new int[]{R.string.xr_regions, R.string.xr_adjust, R.string.xr_autosave, R.string.xr_wide};
+        for (int i = 0; i < lines.length; i++) {
+            String line = context.getString(lines[i]);
+            text.setColor(i == 0 ? LAVENDER : 0xefffffff);
+            fitWidth(text, line, i == 0 ? 24 : 22, COG_TEX_W * .92f);
+            canvas.drawText(line, COG_TEX_W / 2f, (room || packed ? 300 : 390) + i * 61, text);
+        }
     }
 
     // Screen tab: a label and a track per row, and the reset button under
@@ -744,7 +837,7 @@ final class XrPanels {
                 continue;
             }
 
-            track.setColor(live ? 0x66FFFFFF : 0x30FFFFFF);
+            track.setColor(live ? 0x94c4b5fd : 0x30FFFFFF);
             canvas.drawLine(COG_RUN_L * COG_TEX_W, y, COG_RUN_R * COG_TEX_W, y, track);
             drawCogChevrons(canvas, y, live, cellHalf);
 
@@ -818,7 +911,7 @@ final class XrPanels {
                 continue;
             }
 
-            track.setColor(live ? 0x66FFFFFF : 0x30FFFFFF);
+            track.setColor(live ? 0x94c4b5fd : 0x30FFFFFF);
             canvas.drawLine(trackL, y, trackR, y, track);
             drawCogChevrons(canvas, y, live, cellHalf);
 
@@ -835,7 +928,7 @@ final class XrPanels {
             Paint hint = new Paint(Paint.ANTI_ALIAS_FLAG);
             hint.setTextSize(17.0f);
             hint.setTextAlign(Paint.Align.CENTER);
-            hint.setColor(0x50FFFFFF);
+            hint.setColor(0x9fcbd5e1);
             float y = (COG_ROW_V0 + (COG_ROOM_ROW_SIZE + 1) * COG_ROW_STEP) * COG_TEX_H;
             canvas.drawText(roomFixedHint, COG_TEX_W * 0.5f, y, hint);
         }
@@ -859,7 +952,7 @@ final class XrPanels {
         Paint hint = new Paint(Paint.ANTI_ALIAS_FLAG);
         hint.setTextSize(19.0f);
         hint.setTextAlign(Paint.Align.CENTER);
-        hint.setColor(0x50FFFFFF);
+        hint.setColor(0x9fcbd5e1);
         canvas.drawText(reason, (COG_TRACK_L + COG_TRACK_R) * 0.5f * COG_TEX_W,
                 y - (hint.ascent() + hint.descent()) * 0.5f, hint);
     }
@@ -893,13 +986,14 @@ final class XrPanels {
                     trackL + (i + 1) * span - 3.0f, y + cellHalf);
 
             cell.setStyle(Paint.Style.FILL);
-            cell.setColor(live ? 0x28FFFFFF : 0x10FFFFFF);
+            cell.setColor(live ? 0x428b5cf6 : 0x10FFFFFF);
             canvas.drawRoundRect(box, 10.0f, 10.0f, cell);
             cell.setStyle(Paint.Style.STROKE);
             cell.setStrokeWidth(2.0f);
-            cell.setColor(live ? 0x50FFFFFF : 0x20FFFFFF);
+            cell.setColor(live ? 0x84c4b5fd : 0x20FFFFFF);
             canvas.drawRoundRect(box, 10.0f, 10.0f, cell);
 
+            fitWidth(cellText, names[i], 19, box.width() - 8);
             canvas.drawText(names[i], box.centerX(),
                     box.centerY() - (cellText.ascent() + cellText.descent()) * 0.5f, cellText);
         }
@@ -922,11 +1016,11 @@ final class XrPanels {
         for (int side = 0; side < 2; side++) {
             RectF cell = new RectF(lefts[side], y - cellHalf, lefts[side] + width, y + cellHalf);
             box.setStyle(Paint.Style.FILL);
-            box.setColor(live ? 0x28FFFFFF : 0x10FFFFFF);
+            box.setColor(live ? 0x428b5cf6 : 0x10FFFFFF);
             canvas.drawRoundRect(cell, 8.0f, 8.0f, box);
             box.setStyle(Paint.Style.STROKE);
             box.setStrokeWidth(2.0f);
-            box.setColor(live ? 0x50FFFFFF : 0x20FFFFFF);
+            box.setColor(live ? 0x84c4b5fd : 0x20FFFFFF);
             canvas.drawRoundRect(cell, 8.0f, 8.0f, box);
 
             // Points out of the track, left on the left and right on the right
@@ -1098,7 +1192,7 @@ final class XrPanels {
                 ByteBuffer.allocateDirect(COG_CLOCK_TEX_W * COG_CLOCK_TEX_H * 4);
 
         ClockStrip() {
-            sheet.setColor(0xF0141416);
+            sheet.setColor(SHEET);
             text.setColor(0xD0FFFFFF);
             text.setTextSize(26.0f);
             text.setTextAlign(Paint.Align.CENTER);
@@ -1108,6 +1202,9 @@ final class XrPanels {
             canvas.drawColor(0, PorterDuff.Mode.CLEAR);
             canvas.drawRoundRect(new RectF(1.0f, 1.0f, COG_CLOCK_TEX_W - 1.0f,
                     COG_CLOCK_TEX_H - 1.0f), 20.0f, 20.0f, sheet);
+            text.setTextSize(26f);
+            float width = text.measureText(line);
+            if (width > COG_CLOCK_TEX_W - 24) text.setTextSize(26f * (COG_CLOCK_TEX_W - 24) / width);
             canvas.drawText(line, COG_CLOCK_TEX_W * 0.5f,
                     COG_CLOCK_TEX_H * 0.5f - (text.ascent() + text.descent()) * 0.5f, text);
             pixels.rewind();
@@ -1137,7 +1234,7 @@ final class XrPanels {
         private static final float DETAIL_SIZE_MIN = 22.0f;
 
         Toast() {
-            sheet.setColor(0xF0141416);
+            sheet.setColor(SHEET);
             line.setColor(Color.WHITE);
             line.setTextSize(44.0f);
             line.setTextAlign(Paint.Align.CENTER);
@@ -1255,7 +1352,7 @@ final class XrPanels {
                 // stops growing and only the strain does, so the rest of the
                 // track is drawn as a place you can go rather than one you
                 // should
-                track.setColor(stereoOk ? 0x66FFFFFF : 0x30FFFFFF);
+                track.setColor(stereoOk ? 0x94c4b5fd : 0x30FFFFFF);
                 canvas.drawLine(trackL, y, markX, y, track);
                 track.setColor(stereoOk ? 0x66FFB74D : 0x30FFB74D);
                 canvas.drawLine(markX, y, trackR, y, track);
@@ -1270,7 +1367,7 @@ final class XrPanels {
                         (markX + trackR) * 0.5f, y + 0.04f * COG_TEX_H, caption);
             }
             else {
-                track.setColor(stereoOk ? 0x66FFFFFF : 0x30FFFFFF);
+                track.setColor(stereoOk ? 0x94c4b5fd : 0x30FFFFFF);
                 canvas.drawLine(trackL, y, trackR, y, track);
             }
 
@@ -1305,7 +1402,7 @@ final class XrPanels {
             Paint hint = new Paint(Paint.ANTI_ALIAS_FLAG);
             hint.setTextSize(17.0f);
             hint.setTextAlign(Paint.Align.CENTER);
-            hint.setColor(0x50FFFFFF);
+            hint.setColor(0x9fcbd5e1);
             canvas.drawText(context.getString(R.string.vr_panel_3d_off_in_settings),
                     COG_TEX_W * 0.5f,
                     (COG_ROW_V0 + COG_ROW3D_COUNT * COG_ROW_STEP) * COG_TEX_H, hint);
@@ -1362,7 +1459,7 @@ final class XrPanels {
         track.setStyle(Paint.Style.STROKE);
         track.setStrokeWidth(6.0f);
         track.setStrokeCap(Paint.Cap.ROUND);
-        track.setColor(0x66FFFFFF);
+        track.setColor(0x94c4b5fd);
         canvas.drawLine(trackL, y, trackR, y, track);
         drawCogChevrons(canvas, y, true, cellHalf);
 
@@ -1386,7 +1483,7 @@ final class XrPanels {
         track.setStyle(Paint.Style.STROKE);
         track.setStrokeWidth(6.0f);
         track.setStrokeCap(Paint.Cap.ROUND);
-        track.setColor(0x66FFFFFF);
+        track.setColor(0x94c4b5fd);
 
         Paint tick = new Paint(Paint.ANTI_ALIAS_FLAG);
         tick.setColor(0xCCFFFFFF);
@@ -1546,7 +1643,7 @@ final class XrPanels {
         ByteBuffer draw(String note, String address, int focus, int hover, boolean canSend,
                         boolean addressWrong) {
             canvas.drawColor(0, PorterDuff.Mode.CLEAR);
-            fill.setColor(0xF0141416);
+            fill.setColor(SHEET);
             canvas.drawRoundRect(new RectF(1.0f, 1.0f, REPORT_TEX_W - 1.0f, REPORT_TEX_H - 1.0f),
                     32.0f, 32.0f, fill);
 
@@ -1641,7 +1738,7 @@ final class XrPanels {
             fill.setColor(focused ? 0x1EFFFFFF : 0x12FFFFFF);
             canvas.drawRoundRect(box, 12.0f, 12.0f, fill);
             stroke.setStrokeWidth(focused ? 3.0f : 2.0f);
-            stroke.setColor(focused ? 0xEEFFFFFF : hot ? 0x99FFFFFF : 0x50FFFFFF);
+            stroke.setColor(focused ? 0xEEFFFFFF : hot ? 0x99FFFFFF : 0x9fcbd5e1);
             canvas.drawRoundRect(box, 12.0f, 12.0f, stroke);
         }
 
@@ -1665,7 +1762,7 @@ final class XrPanels {
             stroke.setStrokeWidth(live && hot ? 5.0f : 3.0f);
             stroke.setColor(ink);
             canvas.drawRoundRect(box, 16.0f, 16.0f, stroke);
-            button.setColor(live ? Color.WHITE : 0x50FFFFFF);
+            button.setColor(live ? Color.WHITE : 0x9fcbd5e1);
             canvas.drawText(Toast.fit(text, button, box.width() - 24.0f), box.centerX(),
                     box.centerY() - (button.ascent() + button.descent()) * 0.5f, button);
         }
@@ -1789,7 +1886,7 @@ final class XrPanels {
         int[][] codes = new int[KB_STATE_COUNT][];
         ByteBuffer[] sheets = new ByteBuffer[KB_STATE_COUNT];
         for (int state = 0; state < KB_STATE_COUNT; state++) {
-            codes[state] = flatten(KB_CODES[state]);
+            codes[state] = flatten(layoutCodes[state]);
             sheets[state] = buildKeyboardSheet(state, 0);
         }
 
@@ -1806,8 +1903,16 @@ final class XrPanels {
      * space bar of the others, since they hold over every sheet.
      */
     ByteBuffer buildKeyboardSheet(int state, int mods) {
-        Bitmap sheet = buildKeyboardSheet(kbLabels[state], KB_CODES[state], buildKeyRects(), mods);
-        ByteBuffer pixels = toBuffer(sheet);
+        String[][] labels = kbLabels[state];
+        int accent = mods >>> 8;
+        if (accent != 0) {
+            labels = labels.clone();
+            labels[0] = new String[10];
+            String choices = KeyboardLayout.variants(accent);
+            for (int i = 0; i < choices.length(); i++) labels[0][i] = String.valueOf(choices.charAt(i));
+        }
+        Bitmap sheet = buildKeyboardSheet(labels, layoutCodes[state], buildKeyRects(), mods & 255);
+        ByteBuffer pixels = panelBuffer(sheet);
         sheet.recycle();
         return pixels;
     }
@@ -1878,7 +1983,7 @@ final class XrPanels {
 
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         canvas.drawColor(0, PorterDuff.Mode.CLEAR);
-        paint.setColor(0xF0141416);
+        paint.setColor(SHEET);
         canvas.drawRoundRect(new RectF(1.0f, 1.0f, KB_TEX_W - 1.0f, KB_TEX_H - 1.0f),
                 32.0f, 32.0f, paint);
 
@@ -1909,16 +2014,16 @@ final class XrPanels {
                 boolean lit = (mods & modifierBit(code)) != 0;
 
                 paint.setStyle(Paint.Style.FILL);
-                paint.setColor(lit ? 0xEEFFFFFF : 0x28FFFFFF);
+                paint.setColor(lit ? LAVENDER : TILE);
                 canvas.drawRoundRect(box, 10.0f, 10.0f, paint);
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(2.0f);
-                paint.setColor(lit ? 0xFFFFFFFF : 0x50FFFFFF);
+                paint.setColor(lit ? WHITE : 0x55c4b5fd);
                 canvas.drawRoundRect(box, 10.0f, 10.0f, paint);
 
                 // A single character is what the key types, so it gets the
                 // room. The named keys are wordier and have to fit.
-                text.setColor(lit ? 0xFF141416 : Color.WHITE);
+                text.setColor(lit ? NAVY : Color.WHITE);
                 text.setTextSize(label.length() == 1 ? 34.0f : 22.0f);
                 canvas.drawText(label, box.centerX(),
                         box.centerY() - (text.ascent() + text.descent()) * 0.5f, text);
@@ -1936,7 +2041,7 @@ final class XrPanels {
     private static void drawHeldTag(Canvas canvas, RectF space, String held) {
         Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
         text.setTextSize(20.0f);
-        text.setColor(0xFF141416);
+        text.setColor(NAVY);
         float pad = 10.0f;
         float w = text.measureText(held) + 2.0f * pad;
         float h = space.height() - 16.0f;
@@ -1952,6 +2057,7 @@ final class XrPanels {
     // The KB_MOD_ bit a modifier key's code lights, or 0
     private static int modifierBit(int code) {
         switch (code) {
+            case KB_CODE_STICKY_SHIFT: return KB_MOD_SHIFT;
             case KB_CODE_CTRL:
                 return KB_MOD_CTRL;
             case KB_CODE_ALT:
@@ -2247,7 +2353,7 @@ final class XrPanels {
         // The same dark sheet the settings panel and the keyboard sit on
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         canvas.drawColor(0, PorterDuff.Mode.CLEAR);
-        paint.setColor(0xF0141416);
+        paint.setColor(SHEET);
         canvas.drawRoundRect(new RectF(1.0f, 1.0f, EXIT_TEX_W - 1.0f, EXIT_TEX_H - 1.0f),
                 32.0f, 32.0f, paint);
 
@@ -2307,7 +2413,7 @@ final class XrPanels {
         Canvas canvas = new Canvas(bitmap);
         canvas.drawColor(0, PorterDuff.Mode.CLEAR);
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        paint.setColor(0xF0141416);
+        paint.setColor(SHEET);
         canvas.drawRoundRect(new RectF(1.0f, 1.0f, HINT_TEX_W - 1.0f, HINT_TEX_H - 1.0f),
                 32.0f, 32.0f, paint);
 
@@ -2381,7 +2487,7 @@ final class XrPanels {
         Canvas canvas = new Canvas(bitmap);
         canvas.drawColor(0, PorterDuff.Mode.CLEAR);
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        paint.setColor(0xF0141416);
+        paint.setColor(SHEET);
         canvas.drawRoundRect(new RectF(1.0f, 1.0f, KOFI_TEX_W - 1.0f, KOFI_TEX_H - 1.0f),
                 32.0f, 32.0f, paint);
 

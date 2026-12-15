@@ -7,6 +7,7 @@
 #define XR_KEYS_H
 
 #include "xr_shared.h"
+#include <stdint.h>
 
 // What one press does
 typedef struct {
@@ -30,5 +31,12 @@ KbPress kbPress(int sheet, int mods, int code);
 
 // The modifier a key code lights, a KB_MOD_ bit, or 0
 int kbModifierBit(int code);
+
+typedef struct {
+    int key, code;
+    int64_t next;
+} KeyRepeat;
+
+int kbRepeatStep(KeyRepeat* r, int key, int code, int pressed, int64_t now);
 
 #endif

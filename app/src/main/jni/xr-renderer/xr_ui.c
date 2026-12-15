@@ -25,7 +25,7 @@ float furnitureWidth(XrCtx* ctx) {
 // The same shape as the picture, so the furniture keeps the proportions it has
 // outside a room at the same size
 float furnitureHeight(XrCtx* ctx) {
-    return furnitureWidth(ctx) * (float)ctx->videoHeight / (float)ctx->videoWidth;
+    return furnitureWidth(ctx) * videoAspect(ctx);
 }
 
 // The frame the bar's row is laid out in. In a room, under the room's picture
@@ -34,7 +34,7 @@ float furnitureHeight(XrCtx* ctx) {
 // cylinder held under a full turn that is smaller than the placement, and the
 // row follows it there too.
 BarFrame barFrame(XrCtx* ctx) {
-    float aspect = (float)ctx->videoHeight / (float)ctx->videoWidth;
+    float aspect = videoAspect(ctx);
     if (roomEffective(ctx) > 0) {
         return roomBarFrame(ctx->screenPose, ctx->screenWidth * aspect, aspect);
     }
@@ -107,6 +107,11 @@ int cogFace(XrCtx* ctx) {
 // locked to the head has the screen and display tabs with head aim's rows
 // greyed, which the room's display tab always has.
 int cogArt(XrCtx* ctx) {
+    if (ctx->cogTab == COG_TAB_DESKTOP) {
+        if (roomEffective(ctx) > 0) return COG_ART_ROOM_DESKTOP;
+        if (!ctx->desktop.slot) return COG_TAB_DESKTOP;
+        return desktopCount(ctx->desktop.slot) == 2 ? COG_ART_DESKTOP_TWO : COG_ART_DESKTOP_THREE;
+    }
     int style = roomEffective(ctx);
     if (style <= 0) {
         if (!ctx->headLockedPref && ctx->cogTab == COG_TAB_SCREEN) {
@@ -207,6 +212,11 @@ XrPosef pickerPose(XrCtx* ctx, float* outWidth, float* outHeight) {
 XrPosef cogPanelPose(XrCtx* ctx, float* outWidth, float* outHeight) {
     float frameWidth = furnitureWidth(ctx);
     float width = frameWidth * COG_WIDTH_FRAC;
+    if (ctx->desktop.slot) {
+        // The flanking quarter-width screens still need legible controls.
+        float distance = fabsf(ctx->screenPose.position.z);
+        width = fmaxf(width, 0.5f * distance);
+    }
     float height = width * (float)COG_TEX_H / (float)COG_TEX_W;
     *outWidth = width;
     *outHeight = height;
@@ -273,50 +283,69 @@ int kbKeyAt(XrCtx* ctx, float u, float v) {
     return found;
 }
 
-// Whether head aim can act at all: the screen locked to the head, which a
-// room overrides. Its bar button only shows then, and its rows on the panel
-// are greyed otherwise.
-int headAimCanAct(XrCtx* ctx) {
+// Relative aim and the desktop pointer have independent session switches.
+static int relativeAimSpace(XrCtx* ctx) {
     return ctx->headLockedPref && roomEffective(ctx) <= 0;
+}
+
+int headAimCanAct(XrCtx* ctx) {
+    return relativeAimSpace(ctx) || ctx->headPointerSetting;
+}
+
+int headControlOn(XrCtx* ctx) {
+    return relativeAimSpace(ctx) ? headAimSwitchOn(ctx->headAimSetting, ctx->headAimFlipped)
+            : ctx->headPointerSetting && !ctx->headPointerPaused;
 }
 
 // Head aim on or off for the rest of the session, from the bar or the Display
 // tab. Nothing is stored: the setting is what the next session starts from.
 void setHeadAimOn(XrCtx* ctx, int on, const char* from) {
     on = on ? 1 : 0;
-    if (headAimSwitchOn(ctx->headAimSetting, ctx->headAimFlipped) == on) {
+    if (!relativeAimSpace(ctx)) {
+        ctx->headPointerPaused = !on;
+        return;
+    }
+    if (headControlOn(ctx) == on) {
         return;
     }
     ctx->headAimFlipped = headAimFlipFor(ctx->headAimSetting, on);
     LOGEV("head aim %s from %s", on ? "on" : "off", from);
 }
 
-// Gamepad mode on or off for the rest of the session, from the shortcut on the
-// controllers, the bar or the Display tab, and the toast says which. Nothing is
-// stored: the next session starts as the pointer again. Going on, the input
-// pass puts the panels away, since nothing on the controllers can reach one
-// now. Going off, a trigger still held is taken as already down and kept from
-// the host, so the pointer's first frame does not click wherever the ray
-// happens to be.
+// Live changes never rewrite the startup profile. Always cross a neutral
+// frame before returning controls to the pointer, including the face buttons.
+static void controllerMode(XrCtx* ctx, int pad, int motion, const char* from) {
+    if ((ctx->padMode == pad && ctx->motionMode == motion)) return;
+    ctx->play = (PadPlay){0};
+    ctx->padMode = pad;
+    ctx->motionMode = motion;
+    ctx->pointerBlocked = 1;
+    ctx->secondaryBlocked = 1;
+    ctx->padPutAway = pad || motion;
+    ctx->buttonsDown = 0;
+    ctx->scrollCarry = 0;
+    ctx->filterU.valid = ctx->filterV.valid = 0;
+    motionReset(&ctx->motion);
+    pointerNudgeReset(&ctx->headAimNudge);
+    headAimReset(&ctx->headAim);
+    LOGEV("controllers: %s from %s", pad ? "gamepad" : motion ? "motion" : "pointer", from);
+    noticePush(&ctx->notices, pad ? TOAST_GAMEPAD_MODE :
+               motion ? TOAST_MOTION_MODE : TOAST_POINTER_MODE, 0);
+}
+
 void setPadMode(XrCtx* ctx, int on, const char* from) {
-    on = on ? 1 : 0;
-    if (ctx->padMode == on) {
-        return;
-    }
-    ctx->padMode = on;
-    if (on) {
-        ctx->padPutAway = 1;
-    }
-    else {
-        for (int h = 0; h < HAND_COUNT; h++) {
-            if (ctx->profileKind[h] == PROFILE_CONTROLLER && ctx->padRead[h].trigger >= PRESS_ON) {
-                ctx->triggerDown[h] = 1;
-                ctx->triggerSwallowed[h] = 1;
-            }
-        }
-    }
-    LOGEV("controllers: %s from %s", on ? "gamepad mode" : "pointer mode", from);
-    noticePush(&ctx->notices, on ? TOAST_GAMEPAD_MODE : TOAST_POINTER_MODE, 0);
+    controllerMode(ctx, !!on, 0, from);
+}
+
+JNIEXPORT void JNICALL
+Java_com_limelight_binding_video_XrRenderer_nativeSetMotion(JNIEnv* env, jobject thiz,
+        jlong handle, jint hand, jint x, jint y, jint acceleration, jint precision,
+        jint deadZone, jint precisionMask, jint clutchMask, jboolean start) {
+    XrCtx* ctx = (XrCtx*)(intptr_t)handle;
+    if (!ctx) return;
+    ctx->motionConfig = (MotionConfig){hand == HAND_LEFT ? HAND_LEFT : HAND_RIGHT,
+            x, y, acceleration, precision, deadZone, precisionMask, clutchMask};
+    if (start) controllerMode(ctx, 0, 1, "startup preference");
 }
 
 // The ray on or off for the rest of the session, from the bar or the Display
@@ -345,6 +374,8 @@ int panelUp(XrCtx* ctx) {
 // flat for a map of what is on screen now rather than picking up with the
 // one left from whenever it went off.
 void setStereoLive(XrCtx* ctx, int on, const char* from) {
+    // Enabling depth returns to the intact source image.
+    if (on && ctx->desktop.slot) desktopSwitch(ctx, 0);
     on = on ? 1 : 0;
     if (ctx->stereoMode == DEPTH_MODE_OFF || ctx->stereoLive == on) {
         return;
@@ -462,6 +493,7 @@ int exitPromptZone(float u, float v) {
 
 // How many rows a face has, whatever kind they are
 int cogTabRowCount(int face) {
+    if (face == COG_TAB_DESKTOP) return DESKTOP_ROWS;
     if (face == COG_TAB_SCREEN) {
         return COG_SCREEN_ROW_COUNT;
     }
@@ -483,6 +515,7 @@ int cogTabRowCount(int face) {
 
 // Whether a row is a track to drag rather than a row of cells to press
 int cogRowIsTrack(int face, int row) {
+    if (face == COG_TAB_DESKTOP) return 0;
     if (face == COG_TAB_DISPLAY) {
         return row == COG_DISPLAY_SLIDER_ROW;
     }
@@ -496,7 +529,11 @@ int cogRowIsTrack(int face, int row) {
 }
 
 // How many cells a row of cells has, on whichever face it is
-int cogRowCells(int face, int row) {
+int cogRowCells(XrCtx* ctx, int face, int row) {
+    if (face == COG_TAB_DESKTOP) {
+        if (row == DESKTOP_EDIT) return desktopCount(ctx->desktop.slot);
+        return row == DESKTOP_COUNT ? 2 : 3;
+    }
     if (face == COG_FACE_ROOM) {
         return COG_ROOM_SWITCH_CELLS;
     }
@@ -509,6 +546,10 @@ int cogRowCells(int face, int row) {
 // Whether a row can do anything here. A dead row is drawn greyed, carries no
 // thumb and takes no press, so the art, the layers and the hit test all ask.
 int cogRowLive(XrCtx* ctx, int face, int row) {
+    if (face == COG_TAB_DESKTOP) {
+        return !packedStereo(ctx->stereoMode) && roomEffective(ctx) <= 0
+                && (row != DESKTOP_EDIT || ctx->desktop.slot);
+    }
     // Curving needs a layer type this runtime may not have
     if (face == COG_TAB_SCREEN && row == COG_SLIDER_CURVE) {
         return ctx->cylinderSupported;
@@ -524,7 +565,8 @@ int cogRowLive(XrCtx* ctx, int face, int row) {
     }
     // With stereo off there is nothing for any 3D row to move or switch
     if (face == COG_TAB_3D) {
-        return ctx->stereoMode != DEPTH_MODE_OFF;
+        return ctx->stereoMode != DEPTH_MODE_OFF
+                && (!packedStereo(ctx->stereoMode) || row == COG_ROW3D_SWITCH);
     }
     // A room built around its picture keeps it at the whole of its anchor
     if (face == COG_FACE_ROOM && row == COG_ROOM_ROW_SIZE) {
@@ -658,6 +700,7 @@ void cogApplySlider(XrCtx* ctx, int face, int slider, float pu) {
     if (face == COG_TAB_3D) {
         // Both tracks move something only the 3D shows, so taking hold of
         // either brings it back if it was switched off
+        ctx->warpRedraw = 1;
         setStereoLive(ctx, 1, "the 3D tab's tracks");
         if (slider == COG_ROW3D_SEPARATION) {
             // Snapped to the units the preference is stored in, so what the
@@ -824,10 +867,10 @@ int cogOptionValue(XrCtx* ctx, int option, int headLocked) {
     }
     if (option == COG_OPTION_HEAD_AIM) {
         // The switch as it stands, whether or not it can act just now
-        return headAimSwitchOn(ctx->headAimSetting, ctx->headAimFlipped);
+        return headControlOn(ctx);
     }
     if (option == COG_OPTION_GAMEPAD) {
-        return ctx->padMode ? 1 : 0;
+        return ctx->motionMode ? 2 : ctx->padMode ? 1 : 0;
     }
     if (option == COG_OPTION_POINTER_SLEEP) {
         return ctx->pointerSleepOn ? 1 : 0;
@@ -887,7 +930,7 @@ int cogApplyOption(XrCtx* ctx, int option, int cell) {
     if (option == COG_OPTION_GAMEPAD) {
         // The bar button's switch too. Gamepad puts the panel away with the
         // others, since the controllers cannot reach it any more.
-        setPadMode(ctx, cell != 0, "the Display tab");
+        controllerMode(ctx, cell == 1, cell == 2, "the Display tab");
         return -1;
     }
     if (option == COG_OPTION_POINTER_SLEEP) {
@@ -958,6 +1001,12 @@ void cogApplyRoomCell(XrCtx* ctx, int row, int cell, float* out) {
 // none is. A separation dragged to somewhere between the presets is none of
 // them, so their row carries no ring.
 int cogCellInForce(XrCtx* ctx, int face, int row) {
+    if (face == COG_TAB_DESKTOP) {
+        int slot = ctx->desktop.slot;
+        if (row == DESKTOP_LAYOUT) return (slot + 1) / 2;
+        if (!slot) return -1;
+        return row == DESKTOP_COUNT ? desktopCount(slot) - 2 : activeLayout(ctx)->selected;
+    }
     if (face == COG_FACE_ROOM) {
         return cogRoomCellValue(ctx, row);
     }
@@ -986,6 +1035,7 @@ static void cogApply3dCell(XrCtx* ctx, int row, int cell, float* out) {
         return;
     }
     int units = ctx->presetUnits[cell];
+    ctx->warpRedraw = 1;
     ctx->panelSeparation = separationOf(units);
     ctx->separationCurrent = ctx->panelSeparation;
     out[IN_SETTING] = (float)SETTING_SEPARATION;
@@ -997,12 +1047,34 @@ static void cogApply3dCell(XrCtx* ctx, int row, int cell, float* out) {
 // A press on a cell, whichever tab it is on, applied here and now and handed
 // to Java to store in the same frame
 void cogApplyCell(XrCtx* ctx, int face, int row, int cell, float* out) {
+    if (face == COG_TAB_DESKTOP) {
+        Desktop* d = &ctx->desktop;
+        int base = d->slot > 2 ? 3 : 1;
+        if (row == DESKTOP_LAYOUT) desktopSwitch(ctx, cell ? d->last[cell - 1] : 0);
+        else if (row == DESKTOP_COUNT) desktopSwitch(ctx, base + cell);
+        else {
+            desktopSelect(ctx, cell);
+            ctx->cogTab = COG_TAB_SCREEN;
+            ctx->cogHoverSlider = ctx->cogHoverCell = -1;
+        }
+        return;
+    }
     if (face == COG_FACE_ROOM) {
         cogApplyRoomCell(ctx, row, cell, out);
         return;
     }
     if (face == COG_TAB_3D) {
         cogApply3dCell(ctx, row, cell, out);
+        return;
+    }
+    if (face == COG_TAB_DISPLAY && row == COG_OPTION_STATS && cell == 2) {
+        if (ctx->diagnostics.available) ctx->diagnostics.open = 1;
+        return;
+    }
+    if (face == COG_TAB_DISPLAY && row == COG_OPTION_GAMEPAD && cell == 3) {
+        if (ctx->diagnostics.available > 0) {
+            ctx->diagnostics.open = ctx->deck.open = 1;
+        }
         return;
     }
     int id = cogApplyOption(ctx, row, cell);
@@ -1242,11 +1314,13 @@ Java_com_limelight_binding_video_XrRenderer_nativeSetShowRay(JNIEnv* env, jobjec
 JNIEXPORT void JNICALL
 Java_com_limelight_binding_video_XrRenderer_nativeSetHeadAim(JNIEnv* env, jobject thiz,
                                                              jlong handle, jboolean on,
-                                                             jint sensitivity, jint deadZone) {
+                                                             jint sensitivity, jint deadZone,
+                                                             jboolean headPointer) {
     XrCtx* ctx = (XrCtx*)(intptr_t)handle;
     if (ctx == NULL) {
         return;
     }
+    ctx->headPointerSetting = headPointer;
     ctx->headAimSetting = on ? 1 : 0;
     ctx->headAimFlipped = 0;
     ctx->headAimSensitivity = headAimSensitivityClamp(sensitivity);
@@ -1265,22 +1339,29 @@ const char* padShortcutName(int shortcut) {
 }
 
 // Gamepad mode's shortcut and the sticks' dead zone in the whole percent the
-// settings keep for a real pad. Handed down before the first frame. Every
-// session starts as the pointer: the mode is only ever entered from inside
-// one, where the toast says how to get back.
+// settings keep for a real pad. Initialise before the first stream frame.
+// Use the ordinary mode transition so the toast explains how to get back.
 JNIEXPORT void JNICALL
 Java_com_limelight_binding_video_XrRenderer_nativeSetGamepad(JNIEnv* env, jobject thiz,
                                                              jlong handle, jint shortcut,
-                                                             jint deadzonePercent) {
+                                                             jint deadzonePercent, jint secondaryHand,
+                                                             jboolean startGamepad, jintArray settings) {
     XrCtx* ctx = (XrCtx*)(intptr_t)handle;
     if (ctx == NULL) {
         return;
     }
-    ctx->padMode = 0;
+    if (!settings || (*env)->GetArrayLength(env, settings) != PAD_FIELDS) return;
+    jint values[PAD_FIELDS];
+    (*env)->GetIntArrayRegion(env, settings, 0, PAD_FIELDS, values);
+    if ((*env)->ExceptionCheck(env)) return;
+    ctx->secondaryHand = secondaryHand;
+    ctx->secondaryBlocked = 1;
     ctx->padShortcut = shortcut == PAD_SHORTCUT_STICKS || shortcut == PAD_SHORTCUT_TRIGGERS_GRIPS
             ? shortcut : PAD_SHORTCUT_MENU_GRIP;
     ctx->padDeadzone = padDeadzoneFromPercent(deadzonePercent);
-    LOGEV("controllers start as the pointer, gamepad mode shortcut %s, stick dead zone %.0f%%",
+    padConfigure(&ctx->padProfile, values, ctx->padDeadzone);
+    setPadMode(ctx, startGamepad == JNI_TRUE, "startup preference");
+    LOGEV("gamepad mode shortcut %s, stick dead zone %.0f%%",
           padShortcutName(ctx->padShortcut), ctx->padDeadzone * 100.0f);
 }
 
@@ -1290,6 +1371,9 @@ Java_com_limelight_binding_video_XrRenderer_nativeSetGamepad(JNIEnv* env, jobjec
 void pictureSet(XrCtx* ctx, int row, int units) {
     if (row < 0 || row >= PICTURE_VALUES) {
         return;
+    }
+    if (ctx->pictureUnits[row] != pictureClamp(row, units)) {
+        ctx->warpRedraw = 1;
     }
     ctx->pictureUnits[row] = pictureClamp(row, units);
     ctx->grade = pictureGradeFor(ctx->pictureUnits);
@@ -1323,4 +1407,113 @@ Java_com_limelight_binding_video_XrRenderer_nativeSetPicture(JNIEnv* env, jobjec
           ctx->pictureUnits[PICTURE_BRIGHTNESS], ctx->pictureUnits[PICTURE_CONTRAST],
           ctx->pictureUnits[PICTURE_GAMMA], ctx->pictureUnits[PICTURE_SATURATION],
           ctx->gradeOn ? "on" : "off");
+}
+
+JNIEXPORT void JNICALL
+Java_com_limelight_binding_video_XrRenderer_nativeConfigureView(JNIEnv* env, jobject thiz,
+        jlong handle, jfloat left, jfloat top, jfloat width, jfloat height, jfloat aspect,
+        jfloat corner, jboolean edgeless, jboolean green, jboolean smoothGlow, jboolean wrist,
+        jboolean stabilise, jboolean edges, jboolean adaptive) {
+    XrCtx* ctx = (XrCtx*)(intptr_t)handle;
+    ctx->cropLeft = left;
+    ctx->cropTop = top;
+    ctx->cropWidth = width;
+    ctx->cropHeight = height;
+    ctx->aspectOverride = aspect;
+    ctx->cornerRadius = corner;
+    ctx->edgeless = edgeless;
+    ctx->greenKey = green;
+    ctx->smoothGlow = smoothGlow;
+    ctx->wristEnabled = wrist;
+    ctx->stabiliseDepth = stabilise;
+    ctx->edgeGuard = edges;
+    ctx->autoQuality = adaptive;
+}
+
+// The selected region occupies the existing screen controls. Copy it back
+// after input, including during a drag, before drawing or changing selection.
+static DesktopScreen currentScreen(XrCtx* ctx) {
+    return (DesktopScreen){ctx->screenPose, ctx->screenWidth, ctx->screenRadius, ctx->panelCurve};
+}
+
+static void showScreen(XrCtx* ctx, DesktopScreen s) {
+    ctx->screenPose = s.pose;
+    ctx->screenWidth = s.width;
+    ctx->screenRadius = s.radius;
+    ctx->panelCurve = s.curve;
+    ctx->placementValid = 1;
+    ctx->grabMode = GRAB_NONE;
+}
+
+void desktopSync(XrCtx* ctx) {
+    if (!ctx->desktop.slot) return;
+    DesktopLayout* layout = activeLayout(ctx);
+    ctx->screenRadius = fmaxf(ctx->screenRadius, 0.01f);
+    layout->screens[layout->selected] = currentScreen(ctx);
+}
+
+void desktopShowSelected(XrCtx* ctx) {
+    DesktopLayout* layout = activeLayout(ctx);
+    showScreen(ctx, layout->screens[layout->selected]);
+}
+
+void desktopSelect(XrCtx* ctx, int index) {
+    if (!ctx->desktop.slot || index < 0 || index >= desktopCount(ctx->desktop.slot)) return;
+    DesktopLayout* layout = activeLayout(ctx);
+    if (index == layout->selected) return;
+    desktopSync(ctx);
+    layout->selected = index;
+    desktopShowSelected(ctx);
+}
+
+void desktopResetSelected(XrCtx* ctx) {
+    DesktopLayout defaults;
+    desktopReset(&defaults, ctx->desktop.slot, ctx->cylinderSupported);
+    int i = activeLayout(ctx)->selected;
+    showScreen(ctx, defaults.screens[i]);
+    ctx->poseDirty = 1;
+}
+
+void desktopSwitch(XrCtx* ctx, int slot) {
+    Desktop* d = &ctx->desktop;
+    if (slot == d->slot || slot < 0 || slot > DESKTOP_SLOTS || packedStereo(ctx->stereoMode)) return;
+    desktopSync(ctx);
+    if (!d->slot) {
+        d->single = currentScreen(ctx);
+        d->singleValid = ctx->placementValid;
+        d->stereo = ctx->stereoLive;
+        setStereoLive(ctx, 0, "desktop regions");
+    }
+    d->slot = slot;
+    if (slot) {
+        d->last[(slot - 1) / 2] = slot;
+        desktopShowSelected(ctx);
+    } else {
+        showScreen(ctx, d->single);
+        ctx->placementValid = d->singleValid;
+        setStereoLive(ctx, d->stereo, "single screen");
+    }
+    ctx->poseDirty = 0;
+    ctx->filterU.valid = ctx->filterV.valid = 0;
+    ctx->gazeRestNs = 0;
+    d->dirty = 1;
+}
+
+// Set up every slot on the stream's render thread, before the first frame.
+JNIEXPORT void JNICALL
+Java_com_limelight_binding_video_XrRenderer_nativeSetDesktop(JNIEnv* env, jobject thiz,
+        jlong handle, jint slot, jint work, jint gaming, jfloatArray saved) {
+    XrCtx* ctx = (XrCtx*)(intptr_t)handle;
+    float values[DESKTOP_SLOTS * DESKTOP_VALUES];
+    if (!ctx || !saved ||
+            (*env)->GetArrayLength(env, saved) != DESKTOP_SLOTS * DESKTOP_VALUES) return;
+    (*env)->GetFloatArrayRegion(env, saved, 0, DESKTOP_SLOTS * DESKTOP_VALUES, values);
+    Desktop* d = &ctx->desktop;
+    for (int i = 0; i < DESKTOP_SLOTS; i++) {
+        desktopLoad(&d->layouts[i], i + 1, ctx->cylinderSupported, values + i * DESKTOP_VALUES);
+    }
+    d->last[0] = work == 2 ? 2 : 1;
+    d->last[1] = gaming == 3 ? 3 : 4;
+    desktopSwitch(ctx, slot);
+    d->dirty = 0;
 }

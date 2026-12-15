@@ -10,6 +10,7 @@ public class ConnectionContext {
     public ComputerDetails.AddressTuple serverAddress;
     public int httpsPort;
     public boolean isNvidiaServerSoftware;
+    public boolean probe;
     public X509Certificate serverCert;
     public StreamConfiguration streamConfig;
     public NvConnectionListener connListener;

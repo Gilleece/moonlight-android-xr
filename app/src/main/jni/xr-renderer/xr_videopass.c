@@ -322,6 +322,15 @@ static void sayVideoProjFit(XrCtx* ctx, int fitted, XrFovf full, XrFovf drawn) {
     }
 }
 
+// Keep the route active until the warp has actually redrawn the picture into
+// the video swapchain. videoProjFollow requests that redraw even on a still
+// frame. In the meantime neither swapchain has a picture we can submit.
+static void failVideoProjection(XrCtx* ctx) {
+    ctx->videoProjFailed = 1;
+    ctx->videoProjRendered = 0;
+    LOGEV("stereo picture projection failed, returning to per eye layers");
+}
+
 // The pass, every display frame the route is on. A frame the eyes cannot be
 // placed on keeps the image it has, with the poses it was drawn from.
 void renderVideoProjection(XrCtx* ctx, XrSpace space, XrPosef screen, float width,
@@ -330,7 +339,7 @@ void renderVideoProjection(XrCtx* ctx, XrSpace space, XrPosef screen, float widt
         collectVideoProjTimer(ctx);
     }
     XrView views[ROOM_EYES];
-    if (!ctx->videoProjActive || ctx->drawnEyes != 2
+    if (!ctx->videoProjActive || ctx->videoProjFailed || ctx->drawnEyes != 2
             || !locateVideoProjViews(ctx, space, views)) {
         return;
     }
@@ -338,18 +347,18 @@ void renderVideoProjection(XrCtx* ctx, XrSpace space, XrPosef screen, float widt
     XrSwapchainImageAcquireInfo acquire = { XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
     if (!checkXr(xrAcquireSwapchainImage(ctx->videoProjSwapchain, &acquire, &index),
                  "acquire stereo picture image")) {
+        failVideoProjection(ctx);
         return;
     }
     XrSwapchainImageWaitInfo wait = { XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
     wait.timeout = XR_INFINITE_DURATION;
-    xrWaitSwapchainImage(ctx->videoProjSwapchain, &wait);
-
-    // Opened with the image in hand, as the room's is
-    int timing = ctx->timerSupported && !ctx->captureRequested
-            && !ctx->videoProjTimerPending[ctx->videoProjTimerSlot];
-    if (timing) {
-        pfnBeginQuery(GL_TIME_ELAPSED_EXT, ctx->videoProjTimerQueries[ctx->videoProjTimerSlot]);
+    XrResult waited = xrWaitSwapchainImage(ctx->videoProjSwapchain, &wait);
+    if (!checkXr(waited, "wait for stereo picture image") || waited == XR_TIMEOUT_EXPIRED) {
+        // Only a successfully waited image can be drawn into or released.
+        failVideoProjection(ctx);
+        return;
     }
+    XrSwapchainImageReleaseInfo release = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
 
     glBindFramebuffer(GL_FRAMEBUFFER, ctx->videoProjFbo);
     GLuint image = ctx->videoProjImages[index].image;
@@ -373,7 +382,19 @@ void renderVideoProjection(XrCtx* ctx, XrSpace space, XrPosef screen, float widt
         }
         if (status != GL_FRAMEBUFFER_COMPLETE) {
             LOGE("stereo picture framebuffer incomplete: 0x%x", status);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            checkXr(xrReleaseSwapchainImage(ctx->videoProjSwapchain, &release),
+                    "release incomplete stereo picture image");
+            failVideoProjection(ctx);
+            return;
         }
+    }
+
+    // Open the query only once there is a usable framebuffer to draw into.
+    int timing = ctx->timerSupported && !ctx->captureRequested
+            && !ctx->videoProjTimerPending[ctx->videoProjTimerSlot];
+    if (timing) {
+        pfnBeginQuery(GL_TIME_ELAPSED_EXT, ctx->videoProjTimerQueries[ctx->videoProjTimerSlot]);
     }
     // Already gamma encoded, as the warp wrote it, so the write must not
     // encode it a second time
@@ -439,8 +460,11 @@ void renderVideoProjection(XrCtx* ctx, XrSpace space, XrPosef screen, float widt
     glBindTexture(GL_TEXTURE_2D, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-    XrSwapchainImageReleaseInfo release = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
-    xrReleaseSwapchainImage(ctx->videoProjSwapchain, &release);
+    if (!checkXr(xrReleaseSwapchainImage(ctx->videoProjSwapchain, &release),
+                 "release stereo picture image")) {
+        failVideoProjection(ctx);
+        return;
+    }
     for (int eye = 0; eye < ROOM_EYES; eye++) {
         ctx->videoProjViews[eye] = views[eye];
     }

@@ -203,7 +203,9 @@ public class CachedAppAssetLoader {
                 imageView.startAnimation(AnimationUtils.loadAnimation(imageView.getContext(), R.anim.boxart_fadein));
                 imageView.setVisibility(View.VISIBLE);
                 textView.setVisibility(View.VISIBLE);
-                task.executeOnExecutor(networkExecutor, tuple);
+                if (tuple.computer.state == ComputerDetails.State.ONLINE) {
+                    task.executeOnExecutor(networkExecutor, tuple);
+                }
             }
         }
 

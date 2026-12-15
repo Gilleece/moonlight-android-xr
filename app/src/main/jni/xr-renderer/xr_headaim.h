@@ -12,6 +12,9 @@
 #include "xr_math.h"
 #include "xr_shared.h"
 
+int headPointerHit(XrPosef head, XrPosef screen, float width, float height,
+                   float radius, int curved, float* u, float* v);
+
 // Past this far up or down the head's yaw stops meaning anything: looking
 // straight up, a small nod swings it right round. Turns read there send no
 // yaw, only the pitch.

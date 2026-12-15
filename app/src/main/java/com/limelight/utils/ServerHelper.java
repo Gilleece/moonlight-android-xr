@@ -1,5 +1,6 @@
 package com.limelight.utils;
 
+import com.limelight.wired.WiredLink;
 import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -29,6 +30,7 @@ public class ServerHelper {
     public static final String CONNECTION_TEST_SERVER = "android.conntest.moonlight-stream.org";
 
     public static ComputerDetails.AddressTuple getCurrentAddressFromComputer(ComputerDetails computer) throws IOException {
+        if (!WiredLink.current(computer)) throw new IOException("Waiting for the selected network");
         if (computer.activeAddress == null) {
             throw new IOException("No active address for "+computer.name);
         }
@@ -66,15 +68,34 @@ public class ServerHelper {
             // the stream with it
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         }
+        putComputer(intent, computer, managerBinder.getUniqueId());
+        intent.putExtra(Game.EXTRA_CODEC_MASK, computer.codecMask);
+        intent.putExtra(Game.EXTRA_PC_MAC, computer.macAddress);
+        intent.putExtra(Game.EXTRA_FOUR_K, computer.fourK);
+        intent.putExtra(Game.EXTRA_APP_NAME, app.getAppName());
+        intent.putExtra(Game.EXTRA_APP_ID, app.getAppId());
+        // A manual Resume must not become a launch or quit if the host changes
+        // between the last poll and the fresh serverinfo response.
+        intent.putExtra(Game.EXTRA_RESUME_ONLY, computer.runningGameId != 0
+                && computer.runningGameId == app.getAppId());
+        // An idle library selection must not quit an app started on the PC
+        // between the poll and the launch. Explicit Quit and Start stays separate.
+        if (parent instanceof AppView && computer.runningGameId == 0 && computer.serverCert != null) {
+            intent.putExtra(Game.EXTRA_IDLE_ONLY, true);
+        }
+        intent.putExtra(Game.EXTRA_APP_HDR, app.isHdrSupported());
+        return intent;
+    }
+
+    public static void putComputer(Intent intent, ComputerDetails computer, String uniqueId) {
+        WiredLink.mark(intent, computer);
+        intent.putExtra(Game.EXTRA_PC_UUID, computer.uuid);
+        intent.putExtra(Game.EXTRA_PC_NAME, computer.name);
+        if (computer.activeAddress == null) return;
         intent.putExtra(Game.EXTRA_HOST, computer.activeAddress.address);
         intent.putExtra(Game.EXTRA_PORT, computer.activeAddress.port);
         intent.putExtra(Game.EXTRA_HTTPS_PORT, computer.httpsPort);
-        intent.putExtra(Game.EXTRA_APP_NAME, app.getAppName());
-        intent.putExtra(Game.EXTRA_APP_ID, app.getAppId());
-        intent.putExtra(Game.EXTRA_APP_HDR, app.isHdrSupported());
-        intent.putExtra(Game.EXTRA_UNIQUEID, managerBinder.getUniqueId());
-        intent.putExtra(Game.EXTRA_PC_UUID, computer.uuid);
-        intent.putExtra(Game.EXTRA_PC_NAME, computer.name);
+        intent.putExtra(Game.EXTRA_UNIQUEID, uniqueId);
         try {
             if (computer.serverCert != null) {
                 intent.putExtra(Game.EXTRA_SERVER_CERT, computer.serverCert.getEncoded());
@@ -82,11 +103,14 @@ public class ServerHelper {
         } catch (CertificateEncodingException e) {
             e.printStackTrace();
         }
-        return intent;
     }
 
     public static void doStart(Activity parent, NvApp app, ComputerDetails computer,
                                ComputerManagerService.ComputerManagerBinder managerBinder) {
+        if (!WiredLink.current(computer)) {
+            Toast.makeText(parent, R.string.usb_missing, Toast.LENGTH_LONG).show();
+            return;
+        }
         if (computer.state == ComputerDetails.State.OFFLINE || computer.activeAddress == null) {
             Toast.makeText(parent, parent.getResources().getString(R.string.pair_pc_offline), Toast.LENGTH_SHORT).show();
             return;

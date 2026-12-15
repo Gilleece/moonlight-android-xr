@@ -63,6 +63,8 @@ public abstract class GenericGridAdapter<T> extends BaseAdapter {
         }
 
         ImageView imgView = convertView.findViewById(R.id.grid_image);
+        // The XML clipToOutline attribute is unavailable on older Android releases.
+        imgView.setClipToOutline(true);
         ImageView overlayView = convertView.findViewById(R.id.grid_overlay);
         TextView txtView = convertView.findViewById(R.id.grid_text);
         ProgressBar prgView = convertView.findViewById(R.id.grid_spinner);

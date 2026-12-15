@@ -643,6 +643,8 @@ static void runtimeEnded(XrCtx* ctx, const char* what, XrResult res) {
 
 static void handleSessionStateChange(XrCtx* ctx, XrSessionState newState) {
     LOGI("session state %d -> %d", ctx->sessionState, newState);
+    if (ctx->sessionState == XR_SESSION_STATE_FOCUSED && newState != XR_SESSION_STATE_FOCUSED)
+        ctx->inputInterrupted = 1;
     ctx->sessionState = newState;
 
     switch (newState) {
@@ -714,6 +716,7 @@ static void pollEvents(XrCtx* ctx) {
                 break;
             }
             case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
+                if (ctx->motionMode || ctx->padMode || ctx->deck.open) ctx->inputInterrupted = 1;
                 // Picking a controller up or putting it down swaps the profile
                 // on that hand, and the pointer wakes differently for each
                 refreshInputSource(ctx);
@@ -864,8 +867,14 @@ static void destroyCtx(JNIEnv* env, XrCtx* ctx) {
 
     if (ctx->eglDisplay != EGL_NO_DISPLAY) {
         eglMakeCurrent(ctx->eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-        // The stage thread destroys its own context as it ends, so these are
-        // only left when the model never loaded and it never started
+        // Both workers clear their handles on exit. Initialization can fail
+        // before either worker runs, including partway through EGL setup.
+        if (ctx->depthPbuffer != EGL_NO_SURFACE) {
+            eglDestroySurface(ctx->eglDisplay, ctx->depthPbuffer);
+        }
+        if (ctx->depthContext != EGL_NO_CONTEXT) {
+            eglDestroyContext(ctx->eglDisplay, ctx->depthContext);
+        }
         if (ctx->depthStagePbuffer != EGL_NO_SURFACE) {
             eglDestroySurface(ctx->eglDisplay, ctx->depthStagePbuffer);
         }
@@ -898,13 +907,14 @@ Java_com_limelight_binding_video_XrRenderer_nativeInit(JNIEnv* env, jobject thiz
                                                        jint supersampleMode,
                                                        jboolean perfOverlay, jboolean ambilight,
                                                        jint ambiLevel, jboolean roomLight,
-                                                       jint envResTier) {
+                                                       jint envResTier, jboolean rateNotices) {
     XrCtx* ctx = calloc(1, sizeof(XrCtx));
     ctx->handsEnabled = handTracking;
+    ctx->secondaryHand = -1;
+    ctx->rateNotices = rateNotices;
     // EnvResTier: 0 low, 1 standard, 2 high, 3 ultra
     ctx->envResTier = envResTier;
-    ctx->videoWidth = width;
-    ctx->videoHeight = height;
+    videoInputSize(stereoMode, width, height, &ctx->videoWidth, &ctx->videoHeight);
     // The display is asked for a rate to match
     ctx->streamFps = fps;
     ctx->perfLevel = PERF_LEVEL_SUSTAINED_HIGH;
@@ -927,7 +937,7 @@ Java_com_limelight_binding_video_XrRenderer_nativeInit(JNIEnv* env, jobject thiz
     }
     ctx->depthTexW = depthWidth;
     ctx->depthTexH = depthHeight;
-    ctx->depthDebug = depthDebug;
+    ctx->depthDebug = depthDebug && !packedStereo(stereoMode);
     ctx->sessionState = XR_SESSION_STATE_UNKNOWN;
     // The map is averaged per texel over 30 ms of real time, and the range it
     // is normalised against over 150 ms, whatever rate the model runs at. A
@@ -1007,7 +1017,7 @@ Java_com_limelight_binding_video_XrRenderer_nativeInit(JNIEnv* env, jobject thiz
     headAimReset(&ctx->headAim);
     pointerNudgeReset(&ctx->headAimNudge);
     ctx->headAimSaid = -1;
-    // Pointer mode, as every session starts, and the pad resting, so the
+    // Default to pointer until the startup settings arrive. Rest the pad so the
     // first frame it is live holds back whatever is already down
     ctx->padDeadzone = PAD_STICK_DEADZONE_DEFAULT;
     ctx->padShortcut = PAD_SHORTCUT_MENU_GRIP;
@@ -1149,6 +1159,9 @@ Java_com_limelight_binding_video_XrRenderer_nativeWaitBeginFrame(JNIEnv* env, jo
             LOGEV("waiting for the headset: session state %d, not running for %ld s",
                   ctx->sessionState, (long)((now - ctx->waitingSinceNs) / 1000000000L));
         }
+        ctx->secondaryBlocked = 1;
+        ctx->kbMods = 0;
+        memset(ctx->kbRepeats, 0, sizeof(ctx->kbRepeats));
         usleep(10000);
         return FRAME_IDLE;
     }
@@ -1181,7 +1194,7 @@ Java_com_limelight_binding_video_XrRenderer_nativeWaitBeginFrame(JNIEnv* env, jo
     ctx->predictedDisplayTime = frameState.predictedDisplayTime;
     ctx->shouldRender = frameState.shouldRender;
     displayFrameBegun(ctx, &frameState);
-    return FRAME_RENDER;
+    return ctx->shouldRender ? FRAME_RENDER : FRAME_HIDDEN;
 }
 
 // Why the runtime ended the frame loop, or null where it did not say

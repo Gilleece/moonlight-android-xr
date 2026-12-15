@@ -9,10 +9,10 @@ package com.limelight.binding.video;
  * it began, when the stream ends. Another stop during a hold changes nothing:
  * the minute still runs from the first. The times are wall clock, sleep
  * included, so a headset that slept through the minute ends the stream when
- * it wakes rather than carrying on.
+ * it wakes rather than carrying on. With recovery enabled, END releases
+ * the transport only. Keep tracking both signals until RESUME.
  *
- * With the setting off a stop ends the stream at once, as it always did, and
- * a session that goes idle is left as it always was.
+ * With the setting off, the owner handles exits without starting a hold.
  *
  * Plain state over the times handed in, so it runs on a desktop. One thread.
  */
@@ -33,6 +33,8 @@ public final class XrDoffGrace {
     public static final int END = 3;
 
     private final boolean enabled;
+    private final boolean recover;
+    private boolean expired;
     private boolean focusedOnce;
     // Why a hold goes on: the activity stopped, the session away
     private boolean stopped;
@@ -44,7 +46,12 @@ public final class XrDoffGrace {
     private long lastHeldMs;
 
     public XrDoffGrace(boolean enabled) {
+        this(enabled, false);
+    }
+
+    public XrDoffGrace(boolean enabled, boolean recover) {
         this.enabled = enabled;
+        this.recover = recover;
     }
 
     public boolean enabled() {
@@ -107,12 +114,17 @@ public final class XrDoffGrace {
         return resumeIfBack(nowMs);
     }
 
-    /** END once the hold has run its minute, which also ends the hold. */
+    /** Report expiry exactly once, even if both signals are still away. */
     public int tick(long nowMs) {
-        if (!holding || nowMs - heldSinceMs < GRACE_MS) {
+        if (!holding || expired || nowMs - heldSinceMs < GRACE_MS) {
             return NOTHING;
         }
-        finishHold(nowMs);
+        if (recover) {
+            expired = true;
+            lastHeldMs = nowMs - heldSinceMs;
+        } else {
+            finishHold(nowMs);
+        }
         return END;
     }
 
@@ -155,6 +167,7 @@ public final class XrDoffGrace {
         if (holding) {
             return NOTHING;
         }
+        expired = false;
         holding = true;
         heldSinceMs = nowMs;
         markSaid = 0;
@@ -166,7 +179,7 @@ public final class XrDoffGrace {
             return NOTHING;
         }
         finishHold(nowMs);
-        return lastHeldMs >= GRACE_MS ? END : RESUME;
+        return !expired && lastHeldMs >= GRACE_MS ? END : RESUME;
     }
 
     private void finishHold(long nowMs) {

@@ -5,19 +5,6 @@
     tools:context=".AppView" >
 
 
-    <ImageButton
-        android:id="@+id/screenBack"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
-        android:layout_alignParentTop="true"
-        android:layout_alignParentStart="true"
-        android:layout_alignParentLeft="true"
-        android:src="@drawable/ic_settings_back"
-        android:background="?android:attr/selectableItemBackground"
-        android:scaleType="fitCenter"
-        android:padding="10dp"
-        android:contentDescription="@string/title_settings_back" />
-
     <FrameLayout
         android:id="@+id/appFragmentContainer"
         android:layout_width="fill_parent"
@@ -28,18 +15,83 @@
         android:layout_alignParentRight="true"
         android:layout_alignParentEnd="true"
         android:layout_alignParentBottom="true"
-        android:layout_below="@+id/appListText"/>
+        android:layout_below="@+id/libraryQuick"/>
     
-    <TextView
-        android:id="@+id/appListText"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_centerHorizontal="true"
-        android:layout_alignParentTop="true"
-        android:gravity="center"
-        android:paddingTop="5dp"
-        android:paddingBottom="5dp"
-        android:preferKeepClear="true"
-        android:textSize="28sp"/>
+    <RelativeLayout
+        android:id="@+id/libraryHeader"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content">
+        <ImageButton
+            android:id="@+id/screenBack"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_alignParentTop="true"
+            android:layout_alignParentStart="true"
+            android:layout_alignParentLeft="true"
+            android:src="@drawable/ic_settings_back"
+            android:background="@drawable/moon_button"
+            android:scaleType="fitCenter"
+            android:padding="10dp"
+            android:contentDescription="@string/title_settings_back" />
 
+        <TextView
+            android:id="@+id/appListText"
+            android:layout_toEndOf="@id/screenBack"
+            android:layout_toStartOf="@+id/librarySettings"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:minHeight="52dp"
+            android:fontFamily="sans-serif-medium"
+            android:textColor="@color/moon_white"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_alignParentTop="true"
+            android:gravity="center"
+            android:paddingTop="5dp"
+            android:paddingBottom="5dp"
+            android:preferKeepClear="true"
+            android:textSize="23sp"/>
+
+        <Button
+            android:id="@+id/librarySettings"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:maxWidth="160dp"
+            android:layout_alignParentEnd="true"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:background="@drawable/moon_button"
+            android:text="@string/xrl_settings"
+            android:textColor="@color/moon_lavender"
+            android:textAllCaps="false"
+            android:enabled="false"/>
+    </RelativeLayout>
+    <HorizontalScrollView
+        android:id="@+id/libraryScroller"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_below="@id/libraryHeader"
+        android:scrollbars="horizontal">
+        <LinearLayout
+            android:id="@+id/libraryActions"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"/>
+    </HorizontalScrollView>
+    <LinearLayout
+        android:id="@id/libraryQuick"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_below="@id/libraryScroller"
+        android:orientation="horizontal"/>
+    <TextView
+        android:id="@+id/libraryEmpty"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_below="@id/libraryQuick"
+        android:gravity="center"
+        android:padding="16dp"
+        android:textColor="@color/moon_lavender"
+        android:text="@string/applist_refresh_msg" />
 </RelativeLayout>

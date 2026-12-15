@@ -218,10 +218,10 @@ void displayRateChanged(XrCtx* ctx, float from, float to) {
     rateBudgetStart(&ctx->rateBudget, nowNs(), RATE_SETTLE_WINDOWS);
     // Said on the toast as well, whoever moved it, once the session's own
     // first rate has landed: the session start is no news
-    if (ctx->rateSettled) {
+    if (ctx->rateNotices && ctx->rateSettled) {
         noticePush(&ctx->notices, TOAST_RATE, (int)roundf(to));
     }
-    else {
+    else if (!ctx->rateSettled) {
         LOGI("display rate change not toasted, the session's first rate is still landing");
     }
     if (ctx->rateAsked <= 0.0f) {
@@ -434,6 +434,14 @@ void displayFrameEnded(XrCtx* ctx) {
     int verdict = rateBudgetTick(&ctx->rateBudget, now, ctx->displayRate);
     if (verdict == RATE_WINDOW_FILLING) {
         return;
+    }
+    if (ctx->autoQuality) {
+        int nextQuality = qualityWindow(ctx->reducedQuality, verdict, &ctx->qualityPressure);
+        if (nextQuality != ctx->reducedQuality) {
+            ctx->reducedQuality = nextQuality;
+            ctx->warpRedraw = 1;
+            LOGEV("adaptive rendering: %s", nextQuality ? "reduced" : "full");
+        }
     }
     int depthWas = ctx->depthGov.target;
     int64_t recoverWas = ctx->depthGov.recoverNs;

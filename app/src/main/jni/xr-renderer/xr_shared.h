@@ -21,6 +21,7 @@
 #define FRAME_EXIT   -1
 #define FRAME_IDLE    0
 #define FRAME_RENDER  1
+#define FRAME_HIDDEN  2
 
 // Where the session stands for the hold a removed headset gets: focused, gone
 // to stopping or idle after a first focus, or anything else
@@ -41,6 +42,9 @@
 #define DEPTH_MODE_SHIFTTEST 5
 // Real depth from a model, ZipDepth or MiDaS, run in Java on LiteRT
 #define DEPTH_MODE_MODEL 6
+#define DEPTH_MODE_HALF_SBS 7
+#define DEPTH_MODE_FULL_SBS 8
+#define DEPTH_MODE_TOP_BOTTOM 9
 
 // The depth map is the size of the model input it is made from, which Java
 // picks per session from the model and the headset and hands to nativeInit:
@@ -100,12 +104,17 @@
 #define TOAST_HANDS_UNLOCKED 2
 #define TOAST_3D_OFF 3
 #define TOAST_3D_ON 4
+#define TOAST_RECOVERY (-2)
 #define TOAST_TEXT 5
 #define TOAST_TEXT_SLOTS 4
 #define TOAST_HEAD_AIM_OFF 6
 #define TOAST_HEAD_AIM_ON 7
 #define TOAST_GAMEPAD_MODE 8
 #define TOAST_POINTER_MODE 9
+#define TOAST_MOTION_MODE 10
+#define TOAST_MOTION_TUNE 11
+#define MOTION_GAIN_MAX 40
+#define MOTION_ACCEL_MAX 200
 
 // Slots in the float array handed back to Java each frame
 #define IN_HIT      0
@@ -193,8 +202,8 @@
 // its point moved rather than to it. 0 and 0 for none.
 #define IN_MOUSE_DX (IN_HEAD_AIM + 1)
 #define IN_MOUSE_DY (IN_MOUSE_DX + 1)
-// Gamepad mode's pad: 1 while it is plugged in on the host, which is gamepad
-// mode with a controller in either hand, else 0. Then what it reads, every
+// Gamepad mode's pad: 1 live, -1 plugged in but interrupted, 0 unplugged.
+// An interruption also invalidates queued Java reports. Then every
 // frame: PAD_ bits, each trigger 0 to 255 and each stick -32766 to 32766,
 // right and up positive, all at rest while a panel is up or the session is
 // not focused.
@@ -209,13 +218,51 @@
 // Set to 1 the frame the hand lock hint is put away with "Don't show this
 // again", which Java stores so later sessions skip it. 0 otherwise.
 #define IN_HINT     (IN_PAD_RY + 1)
-#define IN_SLOTS    (IN_HINT + 1)
+#define IN_SECONDARY (IN_HINT + 1)
+#define IN_KEY_INDEX (IN_SECONDARY + 1)
+#define IN_KEY_SOURCE (IN_KEY_INDEX + 1)
+#define IN_KEY_TWO (IN_KEY_SOURCE + 1)
+#define IN_KEY_TWO_MODS (IN_KEY_TWO + 1)
+#define IN_KEY_TWO_INDEX (IN_KEY_TWO_MODS + 1)
+#define IN_KEY_TWO_SOURCE (IN_KEY_TWO_INDEX + 1)
+#define IN_KB_HELD (IN_KEY_TWO_SOURCE + 1)
+#define IN_KB_ACTIVE (IN_KB_HELD + 1)
+// One plus a two-bit trigger/pinch mask. Zero means no focused input.
+#define IN_RECOVERY (IN_KB_ACTIVE + 1)
+#define IN_WRIST (IN_RECOVERY + 1)
+// Desktop slots 1..4 are Work (two, three), Gaming (two, three).
+// Zero always means the original single-screen view.
+#define DESKTOP_SLOTS 4
+#define DESKTOP_MAX 3
+#define DESKTOP_VALUES (DESKTOP_MAX * POSE_VALUES)
+#define IN_DESKTOP_DIRTY (IN_WRIST + 1)
+#define IN_DESKTOP_SLOT (IN_DESKTOP_DIRTY + 1)
+#define IN_DESKTOP_POSES (IN_DESKTOP_SLOT + 1)
+#define IN_MOTION (IN_DESKTOP_POSES + DESKTOP_VALUES)
+#define IN_MOTION_X (IN_MOTION + 1)
+#define IN_MOTION_Y (IN_MOTION_X + 1)
+#define IN_MOTION_ACCEL (IN_MOTION_Y + 1)
+// 0 outside diagnostics, -1 closing, otherwise one plus the button event.
+#define IN_DIAGNOSTIC (IN_MOTION_ACCEL + 1)
+// Deck actions are one based. Only an uninterrupted hold repeats its slot.
+#define IN_DECK (IN_DIAGNOSTIC + 1)
+#define IN_DECK_HELD (IN_DECK + 1)
+#define IN_SLOTS (IN_DECK_HELD + 1)
+#define DECK_SLOTS 9
+#define DECK_CLOSE 10
+#define DECK_FALLBACK 11
+#define DECK_TARGETS 96
+#define DECK_STRIDE 5
 
 // Gamepad mode's buttons, in the bits Moonlight's controller packet carries
-// them in, which are ControllerPacket's flags: the four face buttons, the
-// bumpers, the stick clicks and Start, which is everything two controllers
-// have for an app. There is no Back, guide button or d-pad.
+// them in. Back, Guide and D-pad are also available on the Menu layer.
+#define PAD_UP      0x0001
+#define PAD_DOWN    0x0002
+#define PAD_LEFT    0x0004
+#define PAD_RIGHT   0x0008
 #define PAD_START   0x0010
+#define PAD_BACK    0x0020
+#define PAD_GUIDE   0x0400
 #define PAD_LS_CLICK 0x0040
 #define PAD_RS_CLICK 0x0080
 #define PAD_LB      0x0100
@@ -224,7 +271,30 @@
 #define PAD_B       0x2000
 #define PAD_X       0x4000
 #define PAD_Y       0x8000
-#define PAD_BUTTONS (PAD_START + PAD_LS_CLICK + PAD_RS_CLICK + PAD_LB + PAD_RB + PAD_A + PAD_B + PAD_X + PAD_Y)
+#define PAD_BUTTONS (PAD_UP + PAD_DOWN + PAD_LEFT + PAD_RIGHT + PAD_BACK + PAD_GUIDE + PAD_START + PAD_LS_CLICK + PAD_RS_CLICK + PAD_LB + PAD_RB + PAD_A + PAD_B + PAD_X + PAD_Y)
+
+// Gamepad profile v1, in storage and in the launch array. First ten
+// entries map X Y A B, grips, stick clicks, triggers, in that order.
+// Positive destinations are one PAD_ bit or an analogue trigger.
+// Mouse buttons use the same negative values as VrBindings.
+#define PAD_TARGET_LT 65536
+#define PAD_TARGET_RT 131072
+#define PAD_ZONE_L 10
+#define PAD_ZONE_R 11
+#define PAD_CURVE_L 12
+#define PAD_CURVE_R 13
+#define PAD_THRESHOLD_L 14
+#define PAD_THRESHOLD_R 15
+#define PAD_VIBRATION_L 16
+#define PAD_VIBRATION_R 17
+#define PAD_GYRO 18
+#define PAD_MOUSE 19
+#define PAD_SPEED 20
+#define PAD_FIELDS 21
+#define PAD_GYRO_ALWAYS 1
+#define PAD_GYRO_LT 2
+#define PAD_CURVE_PRECISE 1
+#define PAD_CURVE_FAST 2
 
 // The shortcut on the controllers that switches between the pointer and the
 // pad, in the order the 2D setting lists them: the left menu button held with
@@ -409,21 +479,29 @@
 #define COG_TAB_3D      2
 #define COG_TAB_PICTURE 3
 #define COG_TAB_ABOUT   4
-#define COG_TAB_COUNT   5
+#define COG_TAB_DESKTOP 5
+#define DESKTOP_LAYOUT 0
+#define DESKTOP_COUNT 1
+#define DESKTOP_EDIT 2
+#define DESKTOP_ROWS 3
+#define COG_TAB_COUNT   6
 // And the sheets a room shows instead. While one is up the first tab is the
 // Room tab, whose size row is live or greyed as the room allows, and the other
 // tabs are drawn again with that name over the first slot.
-#define COG_ART_ROOM         5
-#define COG_ART_ROOM_FIXED   6
-#define COG_ART_ROOM_DISPLAY 7
-#define COG_ART_ROOM_3D      8
-#define COG_ART_ROOM_PICTURE 9
-#define COG_ART_ROOM_ABOUT   10
-// And the screen and display tabs for a screen that is not locked to the head,
-// where head aim's rows are greyed, since it only acts on one that is
-#define COG_ART_SCREEN_WORLD 11
-#define COG_ART_DISPLAY_WORLD 12
-#define COG_ART_COUNT        13
+#define COG_ART_ROOM         6
+#define COG_ART_ROOM_FIXED   7
+#define COG_ART_ROOM_DISPLAY 8
+#define COG_ART_ROOM_3D      9
+#define COG_ART_ROOM_PICTURE 10
+#define COG_ART_ROOM_ABOUT   11
+#define COG_ART_ROOM_DESKTOP 12
+// World-locked Screen and Display sheets, and the Desktop edit row
+// with two or three targets. The main Desktop sheet is the single view.
+#define COG_ART_SCREEN_WORLD 13
+#define COG_ART_DISPLAY_WORLD 14
+#define COG_ART_DESKTOP_TWO 15
+#define COG_ART_DESKTOP_THREE 16
+#define COG_ART_COUNT        17
 
 // Screen tab rows, in the order they are drawn: the six that place the
 // screen, which the reset button under them puts back, then head aim's two,
@@ -533,10 +611,28 @@
 #define COG_OPTION_COUNT   12
 #define COG_SHARPEN_CELLS 3
 #define COG_SUPERSAMPLE_CELLS 3
-#define COG_STATS_CELLS   2
+#define COG_STATS_CELLS   3
+
+// Diagnostics replaces the cog sheet. Four tabs, Deck and Close, then four actions.
+#define DIAG_X 16
+#define DIAG_TOP 16
+#define DIAG_BOTTOM 556
+#define DIAG_H 68
+#define DIAG_TAB_W 128
+#define DIAG_BUTTON_W 184
+#define DIAG_VIDEO 1
+#define DIAG_LINK 2
+#define DIAG_ADVICE 3
+#define DIAG_HISTORY 4
+#define DIAG_DECK 5
+#define DIAG_CLOSE 6
+#define DIAG_PREV 7
+#define DIAG_NEXT 8
+#define DIAG_CLEAR 9
+#define DIAG_COPY 10
 #define COG_HEAD_LOCK_CELLS 2
 #define COG_HEAD_AIM_CELLS 2
-#define COG_GAMEPAD_CELLS 2
+#define COG_GAMEPAD_CELLS 4
 #define COG_POINTER_SLEEP_CELLS 2
 #define COG_RAY_CELLS 2
 #define COG_CONTROLLERS_CELLS 2
@@ -594,7 +690,10 @@
 #define KB_CODE_CTRL    -6
 #define KB_CODE_ALT     -7
 #define KB_CODE_WIN     -8
+#define KB_CODE_STICKY_SHIFT -9
+#define KB_CODE_CAPS -10
 #define KB_CODE_VK      65536
+#define KB_MOD_SHIFT 1
 // The modifier bits, the same as the host protocol's own
 #define KB_MOD_CTRL 2
 #define KB_MOD_ALT  4

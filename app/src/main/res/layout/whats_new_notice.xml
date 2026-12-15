@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/guideNotice"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="#503F267C"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:visibility="gone">
+
+    <Button
+        android:id="@+id/openGuide"
+        style="?android:attr/borderlessButtonStyle"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:minHeight="60dp"
+        android:gravity="start|center_vertical"
+        android:paddingStart="20dp"
+        android:paddingEnd="8dp"
+        android:textAllCaps="false"
+        android:textColor="@color/moon_lavender"
+        android:textSize="18sp" />
+
+    <Button
+        android:id="@+id/dismissGuide"
+        style="?android:attr/borderlessButtonStyle"
+        android:layout_width="60dp"
+        android:layout_height="60dp"
+        android:contentDescription="@string/update_notice_dismiss"
+        android:text="@string/moon_close"
+        android:textColor="@color/moon_white"
+        android:textSize="24sp" />
+</LinearLayout>

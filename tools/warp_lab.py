@@ -6,8 +6,8 @@
 #
 # Capturing on device, while a VR stream is running:
 #   adb shell setprop debug.moonlight.capture 1
-#   adb shell ls /sdcard/Android/data/com.limelight.debug/files/
-#   adb pull /sdcard/Android/data/com.limelight.debug/files/ captures/
+#   adb shell ls /sdcard/Android/data/com.gilleece.moonlightxr.debug/files/
+#   adb pull /sdcard/Android/data/com.gilleece.moonlightxr.debug/files/ captures/
 #
 # Then:
 #   ./venv/bin/python tools/warp_lab.py captures/ --tag 1
@@ -213,29 +213,56 @@ def edge_weight(w, fade_px):
     return (t * t * (3.0 - 2.0 * t)).astype(np.float32)
 
 
-def warp_rows(source, depth, y0, y1, sign, disp, convergence, span=20):
+def warp_rows(source, depth, y0, y1, sign, disp, convergence, span=20, guard=False):
     """Occlusion aware gather. A source pixel at offset t lands here with error
     e(t) = t + disp * (d(x + t) - convergence), so every zero crossing is a
     source that genuinely lands on this pixel and the nearest surface wins.
     disp is per column, so the edge fade rides along."""
     h, w = source.shape[:2]
     xs = np.arange(w)
-    best_t = np.zeros((y1 - y0, w), np.float32)
+    best_t = -sign * disp[None, :] * (depth[y0:y1] - convergence)
     best_d = np.full((y1 - y0, w), -1.0, np.float32)
-    prev_e = prev_t = None
+    prev_e = prev_t = prev_d = None
     for t in np.arange(-span, span + 1, dtype=np.float32):
         sx = np.clip(xs + t, 0, w - 1).astype(int)
         d = depth[y0:y1][:, sx]
         e = t + sign * disp[None, :] * (d - convergence)
         if prev_e is not None:
-            crossed = (np.sign(e) != np.sign(prev_e)) & (np.abs(e - prev_e) > 1e-6)
-            frac = np.where(crossed, prev_e / (prev_e - e + 1e-9), 0.0)
-            take = crossed & (d > best_d)
+            delta = e - prev_e
+            crossed = (prev_e * e <= 0) & (np.abs(delta) > 1e-6)
+            frac = np.clip(-prev_e / np.where(crossed, delta, 1), 0, 1)
+            # Match the shader: compare depth at the crossing. Taking the
+            # right endpoint instead biases the result on a falling edge.
+            at_hit = prev_d + frac * (d - prev_d)
+            take = crossed & (at_hit > best_d)
             best_t = np.where(take, prev_t + frac, best_t)
-            best_d = np.where(take, d, best_d)
-        prev_e, prev_t = e, t
+            best_d = np.where(take, at_hit, best_d)
+        prev_e, prev_t, prev_d = e, t, d
 
     gx = np.clip(xs[None, :] + best_t, 0, w - 1)
+    if guard:
+        # The same two probes used by the optional high-contrast edge guard.
+        rows = np.arange(y0, y1)[:, None]
+
+        def probe(x):
+            left = np.floor(x).astype(int)
+            right = np.minimum(left + 1, w - 1)
+            f = x - left
+            z = depth[rows, left] * (1 - f) + depth[rows, right] * f
+            rgb = (source[rows, left] * (1 - f[..., None])
+                   + source[rows, right] * f[..., None])
+            return z, rgb @ np.array([0.213, 0.715, 0.072]) / 255
+
+        def smooth(lo, hi, x):
+            t = np.clip((x - lo) / (hi - lo), 0, 1)
+            return t * t * (3 - 2 * t)
+
+        a, b = (np.clip(gx + offset, 1.5, w - 2.5) for offset in (-2, 2))
+        za, ya = probe(a)
+        zb, yb = probe(b)
+        strength = smooth(0.6, 2.2, sign * disp[None, :] * (zb - za) / 4)
+        gx += (np.where(za < zb, a, b) - gx) * strength * smooth(0.12, 0.5, np.abs(ya - yb))
+        best_t = gx - xs[None, :]
     g0 = np.floor(gx).astype(int)
     g1 = np.clip(g0 + 1, 0, w - 1)
     fx = (gx - g0)[..., None]
@@ -243,13 +270,13 @@ def warp_rows(source, depth, y0, y1, sign, disp, convergence, span=20):
     return source[rows, g0] * (1 - fx) + source[rows, g1] * fx, best_t
 
 
-def warp_frame(source, depth, sign, disp, convergence):
+def warp_frame(source, depth, sign, disp, convergence, guard=False):
     h, w = source.shape[:2]
     out = np.zeros((h, w, 3), np.float32)
     s15 = s50 = total = 0
     for y0 in range(0, h, CHUNK_ROWS):
         y1 = min(h, y0 + CHUNK_ROWS)
-        rows, best_t = warp_rows(source, depth, y0, y1, sign, disp, convergence)
+        rows, best_t = warp_rows(source, depth, y0, y1, sign, disp, convergence, guard=guard)
         out[y0:y1] = rows
         # Local stretch is where the disocclusion shows. Peak matters more
         # than area: a narrow hard stretch reads worse than a wide soft one,
@@ -277,6 +304,7 @@ def main():
                     help="pixels the shift fades out over at each side edge, 0 off")
     ap.add_argument("--depth-cubic", type=int, default=0,
                     help="1 reads the depth through the cubic B spline, 0 bilinear")
+    ap.add_argument("--edge-guard", action="store_true", help="reduce high-contrast stretching")
     ap.add_argument("--out", default=None, help="where to write PNGs")
     args = ap.parse_args()
 
@@ -335,7 +363,7 @@ def main():
     disp = args.separation * w * edge_weight(w, args.edge_fade)
 
     for name, sign in (("left", 1.0), ("right", -1.0)):
-        mine, s15, s50 = warp_frame(source, depth_full, sign, disp, args.convergence)
+        mine, s15, s50 = warp_frame(source, depth_full, sign, disp, args.convergence, guard=args.edge_guard)
         save_png(os.path.join(out, "%s_%s_mine.png" % (args.tag, name)), mine)
         print("%-5s stretched >15%% %.3f%% of pixels, >50%% %.3f%%" % (name, s15, s50))
         device = load_raw(args.directory, args.tag, name, np.uint8, w * h * 4)

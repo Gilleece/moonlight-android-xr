@@ -65,7 +65,11 @@ public class PcGridAdapter extends GenericGridAdapter<PcView.ComputerObject> {
             prgView.setVisibility(View.INVISIBLE);
         }
 
-        txtView.setText(obj.details.name);
+        boolean usb = obj.details.state == ComputerDetails.State.ONLINE
+                && obj.details.activeAddress instanceof com.limelight.wired.StreamRoute
+                && com.limelight.wired.WiredLink.current(obj.details);
+        String label = usb ? "USB · " + obj.details.name : obj.details.name;
+        txtView.setText(label);
         if (obj.details.state == ComputerDetails.State.ONLINE) {
             txtView.setAlpha(1.0f);
         }

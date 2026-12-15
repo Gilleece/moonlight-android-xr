@@ -83,6 +83,7 @@ int createPointerSwapchain(XrCtx* ctx) {
         return 0;
     }
 
+
     // Handles get a swapchain each rather than a corner of the atlas, so there
     // is no image rect origin convention to guess at
     createArtSwapchain(ctx, BAR_TEX_W, BAR_TEX_H, "create bar swapchain",
@@ -357,8 +358,8 @@ int uploadPointerArt(XrCtx* ctx) {
             float r = sqrtf(dx * dx + dy * dy);
             // Solid core with a soft edge, and a darker rim so it stays
             // visible against a bright picture
-            float a = r < 0.45f ? 1.0f : (r < 0.75f ? (0.75f - r) / 0.30f : 0.0f);
-            float shade = r < 0.35f ? 1.0f : 0.25f;
+            float a = r < 0.68f ? 1.0f : (r < 0.82f ? (0.82f - r) / 0.14f : 0.0f);
+            float shade = r < 0.44f ? 1.0f : 0.035f;
             unsigned char* p = px + (((PTR_BEAM_H + y) * PTR_TEX_W) + x) * 4;
             unsigned char lit = (unsigned char)(a * 255.0f * shade + 0.5f);
             p[0] = lit;
@@ -980,6 +981,7 @@ Java_com_limelight_binding_video_XrRenderer_nativeSetEnvironment(JNIEnv* env, jo
     }
     ctx->pickerChoice = choice;
     ctx->roomStyle = roomStyleForCell(choice);
+    if (ctx->roomStyle && ctx->desktop.slot) desktopSwitch(ctx, 0);
     if (choice != ctx->loggedChoice) {
         ctx->loggedChoice = choice;
         LOGEV("environment %d, room %d", choice, roomEffective(ctx));
@@ -1008,4 +1010,54 @@ Java_com_limelight_binding_video_XrRenderer_nativeUploadOverlay(JNIEnv* env, job
     if (uploadArt(ctx, ctx->overlaySwapchain, ctx->overlayImages, pixels, width, height)) {
         ctx->overlayHasContent = 1;
     }
+}
+
+// Reuse the settings swapchain. The worker paints bottom up, so there is
+// no allocation or CPU row flip in the frame loop. A null sheet enables
+// the entry points only for an actual streaming session.
+JNIEXPORT jboolean JNICALL
+Java_com_limelight_binding_video_XrRenderer_nativeDiagnostics(JNIEnv* env, jobject thiz,
+        jlong handle, jobject sheet, jint mask) {
+    XrCtx* ctx = (XrCtx*)(intptr_t)handle;
+    if (!ctx) return JNI_FALSE;
+    Diagnostics* d = &ctx->diagnostics;
+    if (!sheet) {
+        d->available = mask < 0 ? -1 : 1;
+        return JNI_TRUE;
+    }
+    if (!d->open || ctx->deck.open) return JNI_FALSE;
+    const unsigned char* px = (*env)->GetDirectBufferAddress(env, sheet);
+    if (!artBufferFits(env, sheet, px, COG_TEX_W, COG_TEX_H) ||
+            !uploadArt(ctx, ctx->cogPanelSwapchain, ctx->cogPanelImages, px, COG_TEX_W, COG_TEX_H)) {
+        return JNI_FALSE;
+    }
+    ctx->cogArtShown = -1;
+    d->ready = 1;
+    d->mask = mask;
+    return JNI_TRUE;
+}
+
+// Like diagnostics, only the stream's current settings sheet owns this texture.
+JNIEXPORT jboolean JNICALL
+Java_com_limelight_binding_video_XrRenderer_nativeDeck(JNIEnv* env, jobject thiz,
+        jlong handle, jobject sheet, jintArray rects, jint count, jint holdMask, jint mount) {
+    XrCtx* ctx = (XrCtx*)(intptr_t)handle;
+    if (!ctx || !ctx->deck.open || !sheet || !rects ||
+            count < 1 || count > DECK_TARGETS || mount < 0 || mount > 2 ||
+            (*env)->GetArrayLength(env, rects) < count * DECK_STRIDE) return JNI_FALSE;
+    Deck* deck = &ctx->deck;
+    const unsigned char* px = (*env)->GetDirectBufferAddress(env, sheet);
+    if (!artBufferFits(env, sheet, px, COG_TEX_W, COG_TEX_H) ||
+            !uploadArt(ctx, ctx->cogPanelSwapchain, ctx->cogPanelImages, px, COG_TEX_W, COG_TEX_H)) {
+        return JNI_FALSE;
+    }
+    (*env)->GetIntArrayRegion(env, rects, 0, count * DECK_STRIDE, deck->rects);
+    deck->count = count;
+    deck->holdMask = holdMask;
+    deck->mount = mount;
+    deck->press = (DeckPress){0};
+    ctx->diagnostics.hover = 0;
+    ctx->cogArtShown = -1;
+    ctx->diagnostics.ready = 1;
+    return JNI_TRUE;
 }

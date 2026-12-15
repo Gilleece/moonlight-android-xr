@@ -42,6 +42,42 @@ public class VrKeyboardTest {
     }
 
     @Test
+    public void secondHandDoesNotInheritTheFirstKeysOneShotModifier() {
+        Recorder r = new Recorder();
+        VrKeyboard kb = new VrKeyboard(r);
+        kb.hold(XrShared.KB_MOD_SHIFT);
+        kb.type(9, XrShared.KB_MOD_SHIFT);
+        kb.type(vk(0x25), 0);
+        assertEquals(Arrays.asList("down 10 m1", "down 09 m1", "up 09 m1",
+                "up 10 m0", "down 25 m0", "up 25 m0"), r.events);
+    }
+
+    @Test
+    public void textEntryLeavesShortcutsAndNavigationAlone() {
+        Recorder r = new Recorder();
+        VrKeyboard kb = new VrKeyboard(r, true);
+        for (char key : "qA1!".toCharArray()) kb.type(key, 0);
+        kb.type(vk(37), 0);
+        kb.type('c', CTRL);
+        kb.releaseAll();
+        assertEquals(Arrays.asList("text q", "text A", "text 1", "text !", "down 25 m0",
+                "up 25 m0", "down A2 m2", "down 43 m2", "up 43 m2", "up A2 m0"), r.events);
+    }
+
+    @Test
+    public void releaseBindingsOnceBeforeModifiers() {
+        Recorder r = new Recorder();
+        VrKeyboard kb = new VrKeyboard(r, true);
+        kb.hold(CTRL);
+        kb.binding('W', true);
+        kb.binding('W', true);
+        kb.releaseAll();
+        kb.binding('W', false);
+        kb.releaseAll();
+        assertEquals(Arrays.asList("down A2 m2", "down 57 m2", "up 57 m2", "up A2 m0"), r.events);
+    }
+
+    @Test
     public void ctrlC() {
         Recorder r = new Recorder();
         VrKeyboard kb = new VrKeyboard(r);

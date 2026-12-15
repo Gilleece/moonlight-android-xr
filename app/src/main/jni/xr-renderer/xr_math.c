@@ -396,3 +396,46 @@ void curveLocal(Vec3* local, float radius, int curved, float* outYaw) {
         *outYaw = yaw;
     }
 }
+
+static Vec3 towards(XrVector3f from, XrVector3f to) {
+    return (Vec3){ to.x - from.x, to.y - from.y, to.z - from.z };
+}
+
+static XrQuaternionf faceViewer(Vec3 toViewer, XrQuaternionf fallback) {
+    Vec3 z = vecNorm(toViewer);
+    Vec3 x = vecCross((Vec3){0, 1, 0}, z);
+    if (vecDot(x, x) < 0.0025f) return fallback;
+    x = vecNorm(x);
+    return quatFromBasis(x, vecCross(z, x), z);
+}
+
+XrPosef orbitPanel(XrPosef panel, XrVector3f pivot, XrQuaternionf turn) {
+    Vec3 delta = quatRotate(quatNorm(turn), towards(pivot, panel.position));
+    panel.position = (XrVector3f){pivot.x + delta.x, pivot.y + delta.y, pivot.z + delta.z};
+    panel.orientation = faceViewer(towards(panel.position, pivot), panel.orientation);
+    return panel;
+}
+
+// Index and little finger knuckles form a triangle with the wrist. Its
+// winding is opposite for the two hands. Ignore degenerate or edge-on poses.
+int wristFacing(XrPosef head, XrVector3f wrist, XrVector3f index, XrVector3f little,
+                int right, XrPosef* badge) {
+    Vec3 normal = vecCross(towards(wrist, index), towards(wrist, little));
+    Vec3 toHead = towards(wrist, head.position);
+    float distance2 = vecDot(toHead, toHead);
+    if (distance2 < 0.04f || distance2 > 0.81f || vecDot(normal, normal) < 1e-7f) return 0;
+    Vec3 direction = vecNorm(toHead);
+    if (vecDot(vecNorm(normal), direction) * (right ? 1 : -1) < 0.64f) return 0;
+    Vec3 forward = quatRotate(head.orientation, (Vec3){0, 0, -1});
+    if (vecDot(direction, forward) > -0.88f) return 0;
+    badge->position = wrist;
+    badge->position.y += 0.055f;
+    badge->orientation = faceViewer(towards(badge->position, head.position), head.orientation);
+    return 1;
+}
+
+// Use direction, not roll, to distinguish a fixation from a saccade.
+int aimNear(XrQuaternionf a, XrQuaternionf b) {
+    Vec3 ray = {0, 0, -1};
+    return vecDot(quatRotate(a, ray), quatRotate(b, ray)) >= 0.99965f;
+}

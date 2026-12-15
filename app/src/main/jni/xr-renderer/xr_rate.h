@@ -46,6 +46,8 @@
 #define RATE_WINDOW_SLIPPING 3
 #define RATE_WINDOW_OVER     4
 
+int qualityWindow(int reduced, int verdict, int* pressure);
+
 // The offered rate matching hz, or 0 when the runtime has no such rate
 float rateOffered(float hz, const float* rates, int count);
 

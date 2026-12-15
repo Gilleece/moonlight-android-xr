@@ -5,12 +5,14 @@
     android:layout_height="match_parent"
     tools:context=".PcView" >
 
+    <include layout="@layout/moon_brand" />
+
     <RelativeLayout
         android:id="@+id/pcFragmentContainer"
         android:layout_width="fill_parent"
         android:layout_height="wrap_content"
         android:gravity="center"
-        android:layout_below="@+id/updateNotice"
+        android:layout_below="@+id/guideNotice"
         android:layout_alignParentLeft="true"
         android:layout_alignParentStart="true"
         android:layout_alignParentRight="true"
@@ -29,8 +31,8 @@
             android:layout_centerHorizontal="true">
             <ProgressBar
                 android:id="@+id/pcs_loading"
-                android:layout_width="75dp"
-                android:layout_height="75dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:indeterminate="true"/>
             <TextView
                 android:layout_width="wrap_content"
@@ -47,6 +49,12 @@
 
     </RelativeLayout>
 
+    <include
+        layout="@layout/whats_new_notice"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_below="@+id/updateNotice" />
+
     <!-- A newer release, see UpdateCheck. While it is gone the list sits
          straight below the buttons. -->
     <LinearLayout
@@ -56,7 +64,7 @@
         android:layout_below="@+id/settingsButton"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:background="#1FFFFFFF"
+        android:background="@color/moon_tile"
         android:paddingLeft="16dp"
         android:paddingStart="16dp"
         android:paddingRight="4dp"
@@ -87,38 +95,41 @@
         android:layout_width="70dp"
         android:layout_height="65dp"
         android:cropToPadding="false"
-        android:scaleType="fitXY"
+        android:scaleType="fitCenter"
         android:layout_alignParentLeft="true"
         android:layout_alignParentStart="true"
-        android:layout_alignParentTop="true"
+        android:layout_below="@+id/brand"
+        android:contentDescription="@string/category_vr_settings"
         android:src="@drawable/ic_settings"
         android:preferKeepClear="true"
-        style="?android:attr/borderlessButtonStyle"/>
+        style="@style/MoonTool"/>
 
     <ImageButton
         android:id="@+id/helpButton"
         android:layout_width="70dp"
         android:layout_height="65dp"
         android:cropToPadding="false"
-        android:scaleType="fitXY"
-        android:layout_alignParentTop="true"
+        android:scaleType="fitCenter"
+        android:layout_below="@+id/brand"
         android:layout_toRightOf="@+id/settingsButton"
         android:layout_toEndOf="@+id/settingsButton"
+        android:contentDescription="@string/category_help"
         android:src="@drawable/ic_help"
         android:preferKeepClear="true"
-        style="?android:attr/borderlessButtonStyle"/>
+        style="@style/MoonTool"/>
     
     <ImageButton
         android:id="@+id/manuallyAddPc"
         android:layout_width="70dp"
         android:layout_height="65dp"
         android:cropToPadding="false"
-        android:scaleType="fitXY"
-        android:layout_alignParentTop="true"
+        android:scaleType="fitCenter"
+        android:layout_below="@+id/brand"
         android:layout_alignParentEnd="true"
         android:layout_alignParentRight="true"
+        android:contentDescription="@string/title_add_pc"
         android:src="@drawable/ic_add"
         android:preferKeepClear="true"
-        style="?android:attr/borderlessButtonStyle"/>
+        style="@style/MoonTool"/>
 
 </RelativeLayout>

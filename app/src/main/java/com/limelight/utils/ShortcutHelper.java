@@ -145,9 +145,14 @@ public class ShortcutHelper {
         return computer.uuid + app.getAppId();
     }
 
+    public boolean canPinGameShortcut() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && sm != null
+                && sm.isRequestPinShortcutSupported();
+    }
+
     @TargetApi(Build.VERSION_CODES.O)
     public boolean createPinnedGameShortcut(ComputerDetails computer, NvApp app, Bitmap iconBits) {
-        if (sm.isRequestPinShortcutSupported()) {
+        if (canPinGameShortcut()) {
             Icon appIcon;
 
             if (iconBits != null) {

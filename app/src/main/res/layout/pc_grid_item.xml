@@ -2,16 +2,19 @@
 <RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="wrap_content"
     android:layout_height="wrap_content"
-    android:padding="20dp">
+    android:padding="16dp">
     <RelativeLayout
         android:id="@+id/grid_image_layout"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content">
         <ImageView
             android:id="@+id/grid_image"
+            android:background="@drawable/moon_tile"
             android:layout_centerHorizontal="true"
             android:layout_width="125dp"
-            android:layout_height="125dp">
+            android:padding="16dp"
+            android:tint="@color/moon_lavender"
+            android:layout_height="112dp">
         </ImageView>
         <ImageView
             android:id="@+id/grid_overlay"
@@ -31,6 +34,8 @@
     </RelativeLayout>
     <TextView
         android:id="@+id/grid_text"
+        android:fontFamily="sans-serif-medium"
+        android:textColor="@color/moon_white"
         android:layout_width="125dp"
         android:layout_height="wrap_content"
         android:layout_below="@id/grid_image_layout"

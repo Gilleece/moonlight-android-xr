@@ -23,10 +23,9 @@
     <uses-permission android:name="com.android.providers.tv.permission.READ_EPG_DATA"/>
     <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA"/>
 
-    <!-- We don't need a MulticastLock on API level 34+ because we use NsdManager for mDNS -->
-    <uses-permission
-        android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"
-        android:maxSdkVersion="33" />
+    <!-- Foreground USB network requests and network-specific peer discovery. -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <uses-feature
         android:name="android.hardware.touchscreen"
@@ -207,6 +206,19 @@
             <meta-data android:name="pvr.app.type" android:value="2d" />
         </activity>
         <activity
+            android:name=".launcher.WhatsNewActivity"
+            android:label="@string/news_title"
+            android:exported="false"
+            android:resizeableActivity="true">
+            <meta-data android:name="pvr.app.type" android:value="2d" />
+        </activity>
+        <activity
+            android:name=".calibration.CalibrationActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode">
+            <meta-data android:name="pvr.app.type" android:value="2d" />
+        </activity>
+        <activity
             android:name=".preferences.StreamSettings"
             android:resizeableActivity="true"
             android:enableOnBackInvokedCallback="true"
@@ -280,8 +292,7 @@
                 android:name="pvr.app.type"
                 android:value="vr" />
             <!-- Android XR's equivalent of the VR category: start in Full
-                 Space with the app drawing it through OpenXR. Only this
-                 activity, so the 2d ones stay panels -->
+                 Space with the app drawing it through OpenXR. Android entry points stay panels -->
             <property
                 android:name="android.window.PROPERTY_XR_ACTIVITY_START_MODE"
                 android:value="XR_ACTIVITY_START_MODE_FULL_SPACE_UNMANAGED" />

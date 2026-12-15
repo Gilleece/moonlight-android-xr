@@ -31,7 +31,7 @@ public class Dialog implements Runnable {
     {
         synchronized (rundownDialogs) {
             for (Dialog d : rundownDialogs) {
-                if (d.alert.isShowing()) {
+                if (!d.activity.isDestroyed() && d.alert.isShowing()) {
                     d.alert.dismiss();
                 }
             }
@@ -60,7 +60,7 @@ public class Dialog implements Runnable {
     @Override
     public void run() {
         // If we're dying, don't bother creating a dialog
-        if (activity.isFinishing())
+        if (activity.isFinishing() || activity.isDestroyed())
             return;
 
         alert = new AlertDialog.Builder(activity).create();

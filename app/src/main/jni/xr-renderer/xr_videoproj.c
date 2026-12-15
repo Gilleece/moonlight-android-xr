@@ -3,6 +3,44 @@
 #include <string.h>
 #include "xr_videoproj.h"
 
+int packedStereo(int mode) {
+    return mode == DEPTH_MODE_HALF_SBS || mode == DEPTH_MODE_FULL_SBS
+            || mode == DEPTH_MODE_TOP_BOTTOM;
+}
+
+void videoInputSize(int mode, int w, int h, int* eyeW, int* eyeH) {
+    *eyeW = mode == DEPTH_MODE_HALF_SBS || mode == DEPTH_MODE_FULL_SBS ? w / 2 : w;
+    *eyeH = mode == DEPTH_MODE_TOP_BOTTOM ? h / 2 : h;
+}
+
+// Height divided by width, shared by the picture, furniture and pointer.
+float videoInputAspect(int mode, int eyes, int eyeW, int eyeH) {
+    float aspect = (float)eyeH / eyeW;
+    if (mode == DEPTH_MODE_HALF_SBS || (mode == DEPTH_MODE_FULL_SBS && eyes == 1)) {
+        return aspect * 0.5f;
+    }
+    return mode == DEPTH_MODE_TOP_BOTTOM ? aspect * 2.0f : aspect;
+}
+
+const float* videoInputMatrix(int mode, int eyes, int eye, const float* decoder, float* out) {
+    if (!packedStereo(mode) || eyes != 2) {
+        return decoder;
+    }
+    float crop[16] = {0};
+    crop[0] = crop[5] = crop[10] = crop[15] = 1.0f;
+    if (mode == DEPTH_MODE_TOP_BOTTOM) {
+        crop[5] = 0.5f;
+        // The top half is the left eye. GL texture rows run from bottom to top.
+        crop[13] = eye == 0 ? 0.5f : 0.0f;
+    }
+    else {
+        crop[0] = 0.5f;
+        crop[12] = eye == 0 ? 0.0f : 0.5f;
+    }
+    matMul(out, decoder, crop);
+    return out;
+}
+
 #define ANDROID_XR_NAME "Android XR"
 
 int videoProjRuntime(const char* runtimeName) {

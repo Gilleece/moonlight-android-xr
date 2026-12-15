@@ -17,11 +17,18 @@ import android.text.TextUtils;
 import android.view.Surface;
 
 import com.limelight.FileLog;
+import com.limelight.Game;
+import com.limelight.preferences.DesktopLayouts;
 import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.binding.input.EyeTrackingPermission;
+import com.limelight.binding.input.VrBindings;
+import com.limelight.preferences.MotionProfile;
+import com.limelight.preferences.PadProfile;
+import com.limelight.preferences.DeckProfile;
 import com.limelight.binding.input.XrPad;
 import com.limelight.preferences.PreferenceConfiguration;
+import com.limelight.preferences.XrOptions;
 import com.limelight.preferences.XrDisplayRates;
 import com.limelight.utils.BugReport;
 
@@ -94,7 +101,22 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
     // The session gone to stopping or idle after that, as the listener was
     // last told. Frame loop only.
     private boolean sessionAway;
+    private volatile NoticeWords recovery;
+    private NoticeWords drawnRecovery;
+    private final RecoveryGesture recoveryGesture = new RecoveryGesture();
+
+    public void showRecovery(String title, String detail) {
+        recovery = title == null ? null : new NoticeWords(title, detail, false);
+    }
     private long videoFrameIndex;
+    private volatile int videoDraws;
+    private volatile DiagnosticSession diagnostics;
+
+    void setDiagnostics(DiagnosticSession diagnostics) {
+        this.diagnostics = diagnostics;
+    }
+
+    int videoDraws() { return videoDraws; }
 
     // The depth pipeline. Each capture travels in one of DEPTH_PAIRS pairs of
     // native staging: the frame loop reads it back, the stage thread turns it
@@ -160,10 +182,16 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
     // SETTING_ values in XrShared, so both sides read them off the same file.
     private final float[] inputState = new float[IN_SLOTS];
     private int heldButtons;
+    private DeckSession deck;
+    private final DeckInput shortcuts = new DeckInput();
+    private VrBindings secondary;
+    private MotionProfile motion;
+    private VrBindings motionBindings;
     // Gamepad mode's pad as the listener was last told it: plugged in or not,
     // then its buttons, triggers and sticks in the IN_PAD_ order. Frame loop
     // only.
     private boolean padPlugged;
+    private boolean padLive;
     private final int[] padSent = new int[IN_PAD_RY - IN_PAD_BUTTONS + 1];
     // The host's rumble on that pad as the last word said it, written from
     // the connection's thread, and the word last handed down, frame loop only
@@ -203,6 +231,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private final int[] kbSheetMods = new int[KB_STATE_COUNT];
     private boolean kbArtUp;
     private int heldKbMods;
+    private final XrTyping typing = new XrTyping();
     // One sheet at a time is drawn again off the frame loop, and waits here
     private final AtomicReference<KbSheet> pendingKbSheet = new AtomicReference<>();
     private boolean kbSheetDrawing;
@@ -318,7 +347,13 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
      * Pointer events out of the VR session. Called on the frame loop thread.
      * Buttons are 0 left, 1 right, 2 middle.
      */
-    public interface InputListener {
+    public interface InputListener extends DeckInput.Sink, XrTyping.Sink {
+        // Zero while the stream is unavailable. A different generation also
+        // invalidates a frame that straddled a complete sleep/wake cycle.
+        default long vrInputGeneration() { return 1; }
+        default Object vrInputLock() { return this; }
+        // Standalone playback listeners may have no host keyboard.
+        @Override default void onVrBinding(int key, boolean down) {}
         void onVrPointerMove(float u, float v);
         // Relative mouse motion in host pixels, right and down positive: the
         // head's turn while head aim is on, with the pointer's nudges added,
@@ -332,6 +367,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
         // positive. Always plugged in before its first state and let go of
         // before it comes out.
         void onVrGamepadPlugged(boolean plugged);
+        default void onVrGamepadInterrupted() {}
         void onVrGamepadState(int buttons, int leftTrigger, int rightTrigger,
                               int leftX, int leftY, int rightX, int rightY);
         // A key from the in world keyboard. Unicode with the shift already
@@ -444,6 +480,9 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
         // After the first focus the session went to stopping or idle, which
         // is what a removed headset does, and later came back to focused.
         // Once each way, in turn, from the render thread.
+        default void onRecoveryAction(boolean cancel) {
+        }
+
         default void onVrSessionAway() {
         }
 
@@ -470,7 +509,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
                                    boolean handTracking, int sharpenMode, int supersampleMode,
                                    boolean perfOverlay,
                                    boolean ambilight, int ambiLevel, boolean roomLight,
-                                   int envResTier);
+                                   int envResTier, boolean rateNotices);
     private native void nativeSetCaptureDir(long ctx, String dir);
     private native int nativeGetTexId(long ctx);
     private native ByteBuffer nativeGetModelInput(long ctx, int pair);
@@ -484,14 +523,40 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private native boolean nativeBindDepthStageContext(long ctx);
     private native void nativeUnbindDepthStageContext(long ctx);
     private native int nativeWaitBeginFrame(long ctx);
-    private native void nativeEndFrame(long ctx, boolean newFrame, float[] texMatrix,
+    private native boolean nativeDeck(long ctx, ByteBuffer sheet, int[] rects, int count, int holds, int mount);
+    private native boolean nativeDiagnostics(long ctx, ByteBuffer sheet, int mask);
+    private native boolean nativeEndFrame(long ctx, boolean newFrame, float[] texMatrix,
                                        float distance, float quadWidth, float curvature,
                                        boolean headLocked, float separation, boolean eyeSwap,
                                        boolean passthrough);
     private native void nativeUpdateInput(long ctx, float distance, float quadWidth,
                                           float curvature, boolean headLocked,
                                           boolean pointerEnabled, boolean gazeEnabled,
-                                          boolean pointerSleep, float[] out);
+                                          boolean pointerSleep, boolean recovering, boolean suspended, float[] out);
+    private float cropLeft, cropTop, cropWidth, cropHeight;
+
+    private native void nativeConfigureView(long ctx, float left, float top, float width,
+            float height, float aspect, float corner, boolean edgeless, boolean green,
+            boolean smoothGlow, boolean wrist, boolean stabilise, boolean edges, boolean adaptive);
+
+    private void configureView(SharedPreferences saved) {
+        cropLeft = XrOptions.fraction(saved, "crop_left", 0, 40);
+        cropTop = XrOptions.fraction(saved, "crop_top", 0, 40);
+        cropWidth = 1 - cropLeft - XrOptions.fraction(saved, "crop_right", 0, 40);
+        cropHeight = 1 - cropTop - XrOptions.fraction(saved, "crop_bottom", 0, 40);
+        float aspect = XrOptions.aspect(saved.getString("vr_custom_aspect", ""));
+        if (aspect == 0) aspect = XrOptions.aspect(saved.getString("vr_aspect", ""));
+        nativeConfigureView(nativeCtx, cropLeft, cropTop, cropWidth, cropHeight, aspect,
+                XrOptions.fraction(saved, "corner", 0, 10),
+                saved.getBoolean("vr_edgeless", false), saved.getBoolean("vr_green", false),
+                saved.getBoolean("vr_smooth_glow", false), saved.getBoolean("vr_wrist", false),
+                saved.getBoolean("vr_stabilise", false), saved.getBoolean("vr_edge_guard", false),
+                saved.getBoolean("vr_auto_quality", false));
+    }
+
+    private DesktopLayouts desktops;
+    private int startLayout;
+    private native void nativeSetDesktop(long ctx, int slot, int work, int gaming, float[] placements);
     private native void nativeSetScreenPose(long ctx, float[] pose);
     // The room's assets name the picker cell they belong to, which the native
     // side turns into its own room style
@@ -553,10 +618,14 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private native void nativeSetShowRay(long ctx, boolean on);
     // Whether a session starts with head aim on, its pixels a degree and its
     // dead zone in degrees a second
-    private native void nativeSetHeadAim(long ctx, boolean on, int sensitivity, int deadZone);
-    // Whether a session starts in gamepad mode, and the sticks' dead zone in
-    // the whole percent the settings keep for a real pad
-    private native void nativeSetGamepad(long ctx, int shortcut, int deadzonePercent);
+    private native void nativeSetHeadAim(long ctx, boolean on, int sensitivity, int deadZone,
+                                         boolean headPointer);
+    // The native loop only needs to know which controls change the aim gain.
+    // Host key codes and mouse buttons stay on this side of JNI.
+    private native void nativeSetMotion(long ctx, int hand, int x, int y, int acceleration,
+            int precision, int deadZone, int precisionMask, int clutchMask, boolean start);
+    private native void nativeSetGamepad(long ctx, int shortcut, int deadzonePercent, int secondaryHand,
+                                         boolean startGamepad, int[] settings);
     // The host's rumble on the pad, each motor 0 to 65535
     private native void nativeSetRumble(long ctx, int lowMotor, int highMotor);
     // The depth model will make no map this session, so the splash stops
@@ -581,6 +650,21 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private native float[] nativeGetOfferedRates(long ctx);
     private native void nativeDestroy(long ctx);
 
+    // Android may already have resumed the next activity when the previous
+    // render thread is still inside xrDestroySession. Only a render thread
+    // owns this lock, from before nativeInit through nativeDestroy.
+    private static final java.util.concurrent.locks.ReentrantLock SESSION =
+            new java.util.concurrent.locks.ReentrantLock();
+
+    private boolean acquireSession() {
+        try {
+            return SESSION.tryLock(4, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
     public boolean start(final Activity activity, final int videoWidth, final int videoHeight,
                          final PreferenceConfiguration prefs) {
         final CountDownLatch initLatch = new CountDownLatch(1);
@@ -590,8 +674,15 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             @Override
             public void run() {
                 try {
-                    runSession();
+                    if (acquireSession()) {
+                        try {
+                            if (!stopping && !activity.isFinishing()) runSession();
+                        } finally {
+                            SESSION.unlock();
+                        }
+                    }
                 } finally {
+                    initLatch.countDown();
                     finishRenderThread();
                 }
             }
@@ -622,7 +713,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
                         prefs.vrHandTracking, prefs.vrSharpening, prefs.vrSupersampling,
                         prefs.enablePerfOverlay,
                         prefs.vrAmbilight, prefs.vrAmbilightLevel, prefs.vrRoomLight,
-                        prefs.vrEnvResTier);
+                        prefs.vrEnvResTier, prefs.vrRateNotices);
                 if (nativeCtx == 0) {
                     initLatch.countDown();
                     return;
@@ -652,8 +743,21 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
                         DepthPresets.values(depthSpec.defaultSeparation));
                 nativeSetPicture(nativeCtx, prefs.vrPicture);
                 nativeSetDepthRate(nativeCtx, prefs.vrDepthRate);
+                configureView(prefs.vrSettings);
                 restoreScreenPose();
-                startEnvironment(prefs);
+                desktops = new DesktopLayouts(prefsContext, activity.getIntent().getStringExtra(Game.EXTRA_PC_UUID),
+                        activity.getIntent().getIntExtra(Game.EXTRA_APP_ID, 0));
+                startLayout = prefs.vrDepthMode == DEPTH_MODE_HALF_SBS || prefs.vrDepthMode == DEPTH_MODE_FULL_SBS
+                        || prefs.vrDepthMode == DEPTH_MODE_TOP_BOTTOM ? 0 : desktops.selected();
+                nativeSetDesktop(nativeCtx, startLayout, desktops.work(), desktops.gaming(), desktops.restore());
+                motion = MotionProfile.load(prefsContext, activity.getIntent().getStringExtra(Game.EXTRA_PC_UUID),
+                        activity.getIntent().getIntExtra(Game.EXTRA_APP_ID, 0));
+                deck = new DeckSession(prefsContext, DeckProfile.load(prefsContext,
+                        activity.getIntent().getStringExtra(Game.EXTRA_PC_UUID),
+                        activity.getIntent().getIntExtra(Game.EXTRA_APP_ID, 0)), prefs.keyboardLayout);
+                startEnvironment(prefs, PadProfile.load(prefsContext,
+                        activity.getIntent().getStringExtra(Game.EXTRA_PC_UUID),
+                        activity.getIntent().getIntExtra(Game.EXTRA_APP_ID, 0)));
                 // A few milliseconds here, and the first frame has it
                 long splashStartNs = System.nanoTime();
                 pendingSplash.set(panels.buildSplash());
@@ -685,12 +789,19 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 // Read before the context goes, and only where the runtime
                 // ended the loop rather than a stop asked for here
                 String endedFor = null;
-                if (runFrameLoop(prefs)) {
-                    String reason = nativeGetExitReason(nativeCtx);
-                    endedFor = reason != null ? reason : "unknown";
+                try {
+                    if (runFrameLoop(prefs)) {
+                        String reason = nativeGetExitReason(nativeCtx);
+                        endedFor = reason != null ? reason : "unknown";
+                    }
+                } finally {
+                    if (inputListener != null) {
+                        synchronized (inputListener.vrInputLock()) {
+                            releaseHostInput();
+                            unplugPad();
+                        }
+                    }
                 }
-                // The session is over, so the pad comes out with it
-                unplugPad();
 
                 stopDepthThread();
                 XrClickSound click;
@@ -1080,6 +1191,26 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
         depthThread = null;
     }
 
+    private void releaseHostInput() {
+        if (inputListener != null) shortcuts.update(inputListener, null, null);
+        releasePointerInput();
+    }
+
+    private void releasePointerInput() {
+        typing.reset();
+        if (inputListener == null) return;
+        if (secondary != null) secondary.update(0, inputListener);
+        if (motionBindings != null) motionBindings.update(0, inputListener);
+        for (int i = 0; i < 3; i++) {
+            if ((heldButtons & (1 << i)) != 0) inputListener.onVrButton(i, false);
+        }
+        heldButtons = 0;
+        if (heldKbMods != 0) {
+            heldKbMods = 0;
+            inputListener.onVrModifiers(0);
+        }
+    }
+
     // True where the runtime ended the loop, false where a stop asked for here did
     private boolean runFrameLoop(PreferenceConfiguration prefs) {
         float distance = prefs.vrDistance / 10.0f;
@@ -1096,6 +1227,10 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
         // up, the live one is from before it went off, and its age says how
         // long the 3D was off rather than how far behind the depth is.
         long stereoBackNs = 0;
+        boolean deferredFrame = false;
+        boolean freshTexture = false;
+        boolean diagnosticsEnabled = false;
+        long lastGeneration = 0;
 
         while (!stopping) {
             int r = nativeWaitBeginFrame(nativeCtx);
@@ -1104,6 +1239,14 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             }
             trackPresence();
             if (r == FRAME_IDLE) {
+                recoveryGesture.update(-1, 0);
+                lastGeneration = 0;
+                if (inputListener != null) {
+                    synchronized (inputListener.vrInputLock()) {
+                        releaseHostInput();
+                        interruptPad();
+                    }
+                }
                 // Native side slept already while the session is not running.
                 // The click's track is kept fed regardless, so it is playing
                 // when the session comes back.
@@ -1133,16 +1276,53 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
             // The pointer sleep row on the panel writes back to this same
             // object, so it is read fresh each frame like head lock
+            NoticeWords progress = recovery;
+            long generation = inputListener == null ? 1 : inputListener.vrInputGeneration();
+            boolean suspended = progress == null && (generation == 0 || generation != lastGeneration);
+            lastGeneration = generation;
             nativeUpdateInput(nativeCtx, distance, quadWidth, curvature, headLocked,
-                    pointer, gaze && gazeAllowed, prefs.vrPointerSleep, inputState);
+                    pointer, gaze && gazeAllowed, prefs.vrPointerSleep, progress != null, suspended, inputState);
+            if (progress != null || drawnRecovery != null) {
+                int action = recoveryGesture.update(progress == null ? -1 : (int)inputState[IN_RECOVERY] - 1,
+                        System.nanoTime());
+                SessionListener listener = sessionListener;
+                if (listener != null && action != 0) listener.onRecoveryAction(action == RecoveryGesture.CANCEL);
+            }
             headYaw = inputState[IN_HEAD_YAW];
-            dispatchInput();
+            dispatchInput(generation);
+            DiagnosticSession session = diagnostics;
+            if (session != null) {
+                if (!diagnosticsEnabled) diagnosticsEnabled = nativeDiagnostics(nativeCtx, null, 0);
+                boolean current = progress == null && generation != 0 && generation == inputListener.vrInputGeneration();
+                int deckEvent = current ? (int)inputState[IN_DECK] : 0;
+                DeckPanel page = deck.frame(deckEvent);
+                if (deck.failed() || (page != null && !nativeDeck(nativeCtx, page.pixels, page.rects,
+                        page.count, page.holdMask, page.mount))) {
+                    nativeDiagnostics(nativeCtx, null, -1);
+                    showNotice(prefsContext.getString(R.string.diag_error), null);
+                } else if (page != null) deck.uploaded(page);
+                int event = current ? (int)inputState[IN_DIAGNOSTIC] : 0;
+                DiagnosticPanel sheet = session.frame(event);
+                if (sheet != null) {
+                    if (!nativeDiagnostics(nativeCtx, sheet.pixels, sheet.mask)) {
+                        nativeDiagnostics(nativeCtx, null, -1);
+                        showNotice(prefsContext.getString(R.string.diag_error), null);
+                    }
+                    session.uploaded();
+                }
+            }
             updateReport();
             updateCogReadout();
             updateCogMarks();
             updateCogClock();
             updateKeyboardSheet();
-            updateToast();
+            if (progress == null) {
+                updateToast();
+            } else if (progress != drawnRecovery && toast != null) {
+                nativeUploadToast(nativeCtx, toast.draw(progress.text, progress.more, false),
+                        TOAST_RECOVERY, 0);
+            }
+            drawnRecovery = progress;
             updateClickSound(prefs);
 
             // Switched off, the warp draws flat and the model is left idle.
@@ -1155,11 +1335,20 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 stereoBackNs = System.nanoTime();
             }
 
-            boolean newFrame = pendingFrames.getAndSet(0) > 0;
-            if (newFrame) {
+            // Drain the decoder even while hidden, then process just the newest
+            // latched image when the runtime asks for a picture again.
+            if (pendingFrames.getAndSet(0) > 0) {
                 surfaceTexture.updateTexImage();
                 surfaceTexture.getTransformMatrix(texMatrix);
-
+                freshTexture = true;
+                deferredFrame = true;
+            }
+            if (stereoBack && videoFrameIndex > 0 && r == FRAME_HIDDEN) {
+                deferredFrame = true;
+            }
+            boolean newFrame = deferredFrame && r == FRAME_RENDER;
+            if (newFrame) {
+                deferredFrame = false;
                 if (depthReady && stereoOn) {
                     // By time since the last capture rather than by frame
                     // count, so the model's rate does not follow the stream's
@@ -1190,7 +1379,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 }
                 videoFrameIndex++;
             }
-            else if (stereoBack && depthReady && videoFrameIndex > 0) {
+            else if (stereoBack && depthReady && videoFrameIndex > 0 && r == FRAME_RENDER) {
                 // Nothing new from the decoder, so the frame still latched
                 nativeDepthDue(nativeCtx, true);
                 startDepthCapture();
@@ -1281,8 +1470,13 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 }
             }
 
-            nativeEndFrame(nativeCtx, newFrame, texMatrix, distance, quadWidth, curvature,
-                    headLocked, separation, eyeSwap, passthroughOn);
+            // Count a latched picture once, even across a failed acquire,
+            // stereo redraw, multiple desktop regions or repeated xrEndFrame.
+            if (nativeEndFrame(nativeCtx, newFrame, texMatrix, distance, quadWidth, curvature,
+                    headLocked, separation, eyeSwap, passthroughOn) && freshTexture) {
+                freshTexture = false;
+                videoDraws++;
+            }
         }
         return false;
     }
@@ -1293,10 +1487,12 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
      * it here would hold up the first frame and hang the shell on its loading
      * screen.
      */
-    private void startEnvironment(PreferenceConfiguration prefs) {
+    private void startEnvironment(PreferenceConfiguration prefs, PadProfile pad) {
         panels = new XrPanels(prefsContext, prefs.vrGamepadToggle);
+        panels.setLayout(prefs.keyboardLayout);
+        panels.setPanelOpacity(XrOptions.fraction(prefs.vrSettings, "opacity", 100, 100));
 
-        SharedPreferences saved = PreferenceManager.getDefaultSharedPreferences(prefsContext);
+        SharedPreferences saved = prefs.vrSettings;
         int id = saved.getInt(PreferenceConfiguration.VR_ENVIRONMENT_ID_PREF_STRING, -1);
         if (id < 0) {
             // An install from before the ids has a cell instead, which only
@@ -1322,6 +1518,9 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
                             EnvironmentIds.idForCell(cell))
                     .apply();
         }
+        // A saved split needs free placement. Leave the stored room
+        // preference intact for the next ordinary single-screen launch.
+        if (startLayout != 0 && EnvironmentIds.isRoomCell(cell)) cell = ENV_CELL_VOID;
         environmentChoice = cell;
         passthroughOn = cell == ENV_CELL_PASSTHROUGH;
         nativeSetEnvironment(nativeCtx, cell);
@@ -1344,15 +1543,22 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
         cogMarks = new XrPanels.Marks();
         cogClock = new XrPanels.ClockStrip();
         clock = new XrClock(prefsContext);
+        sessionStartedMs = android.os.SystemClock.elapsedRealtime();
         // Nothing drawn yet, so the first look at the tab draws them
         Arrays.fill(marksDrawn, -2);
         nativeSetClickSound(nativeCtx, prefs.vrClickSound);
         nativeSetShowRay(nativeCtx, prefs.vrShowRay);
         nativeSetHeadAim(nativeCtx, prefs.vrHeadAim, prefs.vrHeadAimSensitivity,
-                prefs.vrHeadAimDeadZone);
-        // Every session starts as the pointer, and the shortcut chosen is the
-        // one way the controllers switch themselves
-        nativeSetGamepad(nativeCtx, prefs.vrGamepadToggle, prefs.deadzonePercentage);
+                prefs.vrHeadAimDeadZone, prefs.vrHeadPointer);
+        // Configure once before the first frame. A retained renderer keeps live mode changes.
+        int side = prefs.vrPointer ? VrBindings.side(saved.getString(VrBindings.SIDE, "off")) : -1;
+        secondary = side >= 0 ? new VrBindings(saved) : null;
+        nativeSetGamepad(nativeCtx, prefs.vrGamepadToggle, prefs.deadzonePercentage, side,
+                prefs.startGamepad, pad.snapshot());
+        motionBindings = motion.bindings();
+        nativeSetMotion(nativeCtx, motion.get(MotionProfile.HAND), motion.get(MotionProfile.X),
+                motion.get(MotionProfile.Y), motion.get(MotionProfile.ACCEL), motion.get(MotionProfile.PRECISION),
+                motion.get(MotionProfile.DEAD), motion.mask(false), motion.mask(true), prefs.startMotion);
         nativeSetControllerModel(nativeCtx, prefs.vrControllerModel);
         final boolean handHint = prefs.vrHandTracking && !prefs.vrHandLockHintSeen;
         nativeSetHandHint(nativeCtx, handHint);
@@ -1404,8 +1610,16 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
         boolean stereoOk = prefConfig != null && prefConfig.vrDepthMode != DEPTH_MODE_OFF;
         MidasDepthSource.Spec spec = MidasDepthSource.specFor(
                 prefConfig != null ? prefConfig.vrDepthModel : null);
+        int layout = 0;
+        if (stereoOk) {
+            switch (prefConfig.vrDepthMode) {
+                case DEPTH_MODE_HALF_SBS: layout = R.string.vr_half_sbs; break;
+                case DEPTH_MODE_FULL_SBS: layout = R.string.vr_full_sbs; break;
+                case DEPTH_MODE_TOP_BOTTOM: layout = R.string.vr_top_bottom; break;
+            }
+        }
         pendingCogSheets.set(panels.buildCogTabs(curveOk, stereoOk, spec.defaultSeparation,
-                spec.defaultConvergence));
+                spec.defaultConvergence, layout, prefConfig != null && prefConfig.vrHeadPointer));
         pendingCogButton.set(panels.buildCogButton());
         // The 3D switch on the bar is left out altogether without stereo:
         // there is nothing for it to switch, and the 3D tab already says why
@@ -1461,7 +1675,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
         // The grid is a second way to reach the passthrough switch, so the
         // setting follows it rather than disagreeing with what is on screen.
         // The 2D settings' list keeps its choice the same way.
-        EnvironmentIds.store(PreferenceManager.getDefaultSharedPreferences(prefsContext),
+        EnvironmentIds.store(prefConfig.vrSettings,
                 EnvironmentIds.idForCell(cell));
     }
 
@@ -1580,60 +1794,98 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
     // Moves the pointer before any press, so a click lands where the user is
     // pointing rather than where they pointed last frame
-    private void dispatchInput() {
-        // The screen placement and the environment grid are ours either way,
-        // only the host events need somewhere to go
-        if (inputListener != null) {
-            if (inputState[IN_HIT] != 0.0f) {
-                inputListener.onVrPointerMove(inputState[IN_U], inputState[IN_V]);
-            }
-            // Head aim's turn and the pointer's nudges while it is on, as one
-            // relative move. The native side never sets a hit then.
-            int dx = (int)inputState[IN_MOUSE_DX];
-            int dy = (int)inputState[IN_MOUSE_DY];
-            if (dx != 0 || dy != 0) {
-                inputListener.onVrMouseMove(dx, dy);
-            }
+    private void dispatchHostInput() {
+        if (inputState[IN_HIT] != 0.0f) {
+            inputListener.onVrPointerMove(cropLeft + cropWidth * inputState[IN_U],
+                    cropTop + cropHeight * inputState[IN_V]);
+        }
+        // Motion aim or head aim with pointer nudges. Neither sets an absolute hit.
+        int dx = (int)inputState[IN_MOUSE_DX];
+        int dy = (int)inputState[IN_MOUSE_DY];
+        if (dx != 0 || dy != 0) {
+            inputListener.onVrMouseMove(dx, dy);
+        }
 
-            int buttons = (int)inputState[IN_BUTTONS];
-            int changed = buttons ^ heldButtons;
-            if (changed != 0) {
-                for (int i = 0; i < 3; i++) {
-                    int mask = 1 << i;
-                    if ((changed & mask) != 0) {
-                        inputListener.onVrButton(i, (buttons & mask) != 0);
-                    }
+        int buttons = (int)inputState[IN_BUTTONS];
+        if (secondary != null) {
+            buttons |= secondary.update((int)inputState[IN_SECONDARY], inputListener);
+        }
+        buttons |= motionBindings.update((int)inputState[IN_MOTION], inputListener);
+        int changed = buttons ^ heldButtons;
+        if (changed != 0) {
+            for (int i = 0; i < 3; i++) {
+                int mask = 1 << i;
+                if ((changed & mask) != 0) {
+                    inputListener.onVrButton(i, (buttons & mask) != 0);
                 }
-                heldButtons = buttons;
             }
+            heldButtons = buttons;
+        }
 
-            int clicks = (int)inputState[IN_SCROLL];
-            if (clicks != 0) {
-                inputListener.onVrScroll(clicks);
-            }
+        int clicks = (int)inputState[IN_SCROLL];
+        if (clicks != 0) {
+            inputListener.onVrScroll(clicks);
+        }
 
-            dispatchPad();
+        dispatchPad();
 
-            // Every real code is 8 or more, so anything at zero or above is a
-            // key rather than the sentinel. It goes before the modifiers are
-            // let go of, since it was typed with them held. While the report
-            // sheet is up the keys are its own, below.
-            int key = (int)inputState[IN_KEY];
-            if (key >= 0 && inputState[IN_REPORT_ZONE] < 0.0f) {
-                inputListener.onVrKey(key, (int)inputState[IN_KEY_MODS]);
-            }
-            int mods = (int)inputState[IN_KB_MODS];
-            if (mods != heldKbMods) {
-                heldKbMods = mods;
-                inputListener.onVrModifiers(mods);
-            }
+        // Every real code is 8 or more, so anything at zero or above is a
+        // key rather than the sentinel. It goes before the modifiers are
+        // let go of, since it was typed with them held. While the report
+        // sheet is up the keys are its own, below.
+        int mods = (int)inputState[IN_KB_MODS];
+        if (inputState[IN_KB_ACTIVE] != 0 && inputState[IN_REPORT_ZONE] < 0) {
+            long now = System.nanoTime();
+            typing.tick(inputListener, (int)inputState[IN_KB_HELD], mods, now);
+            typing.press(inputListener, (int)inputState[IN_KEY], (int)inputState[IN_KEY_MODS],
+                    (int)inputState[IN_KEY_INDEX], (int)inputState[IN_KEY_SOURCE], now);
+            typing.press(inputListener, (int)inputState[IN_KEY_TWO], (int)inputState[IN_KEY_TWO_MODS],
+                    (int)inputState[IN_KEY_TWO_INDEX], (int)inputState[IN_KEY_TWO_SOURCE], now);
+        } else {
+            typing.reset();
+        }
+        // A modifier can be pressed and consumed in the same frame. The
+        // final mask then matches the previous frame, but the host saw a down.
+        if (mods != heldKbMods || inputState[IN_KEY_MODS] != 0 || inputState[IN_KEY_TWO_MODS] != 0) {
+            heldKbMods = mods;
+            inputListener.onVrModifiers(mods);
+        }
 
-            // Cleared here as well as being written once natively, so a frame
-            // that lands while the activity is on its way out cannot ask twice
-            if (inputState[IN_EXIT] != 0.0f) {
-                inputState[IN_EXIT] = 0.0f;
-                inputListener.onVrExit();
+        // Cleared here as well as being written once natively, so a frame
+        // that lands while the activity is on its way out cannot ask twice
+        if (inputState[IN_EXIT] != 0.0f) {
+            inputState[IN_EXIT] = 0.0f;
+            inputListener.onVrExit();
+        }
+    }
+
+    private void dispatchInput(long generation) {
+        if (inputListener != null) {
+            synchronized (inputListener.vrInputLock()) {
+                int event = (int)inputState[IN_DECK];
+                if (event > 0 && deck != null && generation != 0 &&
+                        generation == inputListener.vrInputGeneration() && recovery == null && !stopping) {
+                    releasePointerInput();
+                    dispatchPad();
+                    shortcuts.update(inputListener, deck.shortcut((int)inputState[IN_DECK_HELD], true),
+                            deck.shortcut(event - 1, false));
+                }
+                else if (inputState[IN_DIAGNOSTIC] != 0) {
+                    releaseHostInput();
+                    if (generation != 0 && generation == inputListener.vrInputGeneration()) dispatchPad();
+                }
+                else if (event == 0 && generation != 0 && generation == inputListener.vrInputGeneration()) {
+                    shortcuts.update(inputListener, null, null);
+                    dispatchHostInput();
+                }
+                else releaseHostInput();
             }
+        }
+        if (inputState[IN_MOTION_X] > 0) {
+            motion.set(MotionProfile.X, (int)inputState[IN_MOTION_X]);
+            motion.set(MotionProfile.Y, (int)inputState[IN_MOTION_Y]);
+            motion.set(MotionProfile.ACCEL, (int)inputState[IN_MOTION_ACCEL]);
+            motion.save();
         }
 
         // The report sheet's fields take the keys while it is up, and nothing
@@ -1651,6 +1903,10 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
         // would lose where they had the screen in every other environment.
         if (inputState[IN_POSE_DIRTY] != 0.0f && !EnvironmentIds.isRoomCell(environmentChoice)) {
             saveScreenPose();
+        }
+
+        if (inputState[IN_DESKTOP_DIRTY] != 0) {
+            desktops.save((int)inputState[IN_DESKTOP_SLOT], inputState);
         }
 
         int pick = (int)inputState[IN_PICKER_PICK];
@@ -1685,13 +1941,23 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 listener.onVrSessionAway();
             }
         }
-        else if (presence == PRESENCE_FOCUSED && sessionAway) {
+        else if (presence == PRESENCE_FOCUSED && (sessionAway || !focusedOnce)) {
+            focusedOnce = true;
             sessionAway = false;
-            LimeLog.info("VR session focused again");
+            LimeLog.info("VR session focused");
             if (listener != null) {
                 listener.onVrSessionBack();
             }
         }
+    }
+
+    private void interruptPad() {
+        if (!padLive) return;
+        padLive = false;
+        inputListener.onVrGamepadInterrupted();
+        // The last neutral report may itself have been queued.
+        Arrays.fill(padSent, 0);
+        inputListener.onVrGamepadState(0, 0, 0, 0, 0, 0, 0);
     }
 
     // The pad plugged in, its state each time it changes, and the pad taken
@@ -1709,6 +1975,8 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             unplugPad();
             return;
         }
+        if (inputState[IN_PAD] < 0) interruptPad();
+        else padLive = true;
         boolean changed = false;
         for (int i = 0; i < padSent.length; i++) {
             int value = (int)inputState[IN_PAD_BUTTONS + i];
@@ -1728,6 +1996,8 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
         if (padPlugged) {
             padPlugged = false;
             if (inputListener != null) {
+                if (padLive) inputListener.onVrGamepadInterrupted();
+                padLive = false;
                 inputListener.onVrGamepadPlugged(false);
             }
         }
@@ -1943,7 +2213,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             nativeUploadKeyboardSheet(nativeCtx, drawn.state, drawn.pixels);
             kbSheetMods[drawn.state] = drawn.mods;
             kbSheetDrawing = false;
-            LimeLog.info("Keyboard sheet " + drawn.state + " drawn with modifiers " + drawn.mods
+            LimeLog.info("Keyboard sheet " + drawn.state + " drawn with modifiers " + (drawn.mods & 255)
                     + " in " + drawn.ms + " ms, off the frame loop");
         }
         final int sheet = (int)inputState[IN_KB_SHEET];
@@ -1951,7 +2221,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
         if (!kbArtUp || kbSheetDrawing || art == null || sheet < 0 || sheet >= KB_STATE_COUNT) {
             return;
         }
-        final int mods = (int)inputState[IN_KB_MODS];
+        final int mods = (int)inputState[IN_KB_MODS] | (typing.accent() << 8);
         if (mods == kbSheetMods[sheet]) {
             return;
         }
@@ -1994,12 +2264,25 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
     // Keeps the clock line over the settings panel up to the minute while the
     // panel is up, and draws it as it comes up if the minute moved while it
     // was down
+    private long sessionStartedMs;
+    private long wristMinute = -1;
+    private String wristDuration;
+
     private void updateCogClock() {
         XrClock now = clock;
-        if (inputState[IN_COG_OPEN] == 0.0f || now == null || cogClock == null) {
+        boolean wrist = inputState[IN_COG_OPEN] == 0.0f;
+        if ((wrist && inputState[IN_WRIST] == 0) || now == null || cogClock == null) {
             return;
         }
         String line = now.line(System.currentTimeMillis());
+        if (wrist) {
+            long minutes = (android.os.SystemClock.elapsedRealtime() - sessionStartedMs) / 60000;
+            if (minutes != wristMinute) {
+                wristMinute = minutes;
+                wristDuration = String.format(java.util.Locale.ROOT, "  ·  %d:%02d", minutes / 60, minutes % 60);
+            }
+            line += wristDuration;
+        }
         if (!line.equals(cogClockDrawn)) {
             nativeUploadCogClock(nativeCtx, cogClock.draw(line));
             cogClockDrawn = line;
@@ -2105,6 +2388,16 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 more = prefsContext.getString(XrPanels.gamepadBackText(
                         prefConfig != null ? prefConfig.vrGamepadToggle : PAD_SHORTCUT_MENU_GRIP));
                 break;
+            case TOAST_MOTION_MODE:
+                text = prefsContext.getString(R.string.motion_mode) + "  ·  "
+                        + motion.label(prefsContext, MotionProfile.HAND, motion.get(MotionProfile.HAND));
+                more = prefsContext.getString(R.string.motion_hint);
+                break;
+            case TOAST_MOTION_TUNE:
+                text = motion.get(MotionProfile.X) + " × " + motion.get(MotionProfile.Y) + " px/°   ·   "
+                        + prefsContext.getString(R.string.motion_acceleration) + " " + motion.get(MotionProfile.ACCEL) + "%";
+                more = prefsContext.getString(R.string.motion_tune);
+                break;
             case TOAST_POINTER_MODE:
                 text = prefsContext.getString(R.string.vr_toast_pointer_mode);
                 break;
@@ -2141,7 +2434,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
         }
         else if (setting == SETTING_SHARPEN) {
             String choice = value == 2 ? "quality" : (value == 1 ? "normal" : "off");
-            PreferenceManager.getDefaultSharedPreferences(prefsContext).edit()
+            prefConfig.vrSettings.edit()
                     .putString(PreferenceConfiguration.VR_SHARPENING_PREF_STRING, choice)
                     .apply();
         }
@@ -2150,7 +2443,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if (prefConfig != null) {
                 prefConfig.vrSupersampling = value;
             }
-            PreferenceManager.getDefaultSharedPreferences(prefsContext).edit()
+            prefConfig.vrSettings.edit()
                     .putString(PreferenceConfiguration.VR_SUPERSAMPLING_PREF_STRING, choice)
                     .apply();
         }
@@ -2162,7 +2455,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if (prefConfig != null) {
                 prefConfig.enablePerfOverlay = on;
             }
-            PreferenceManager.getDefaultSharedPreferences(prefsContext).edit()
+            prefConfig.vrSettings.edit()
                     .putBoolean(PreferenceConfiguration.ENABLE_PERF_OVERLAY_STRING, on)
                     .apply();
         }
@@ -2171,7 +2464,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if (prefConfig != null) {
                 prefConfig.vrAmbilight = on;
             }
-            PreferenceManager.getDefaultSharedPreferences(prefsContext).edit()
+            prefConfig.vrSettings.edit()
                     .putBoolean(PreferenceConfiguration.VR_AMBILIGHT_PREF_STRING, on)
                     .apply();
         }
@@ -2180,7 +2473,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if (prefConfig != null) {
                 prefConfig.vrRoomLight = on;
             }
-            PreferenceManager.getDefaultSharedPreferences(prefsContext).edit()
+            prefConfig.vrSettings.edit()
                     .putBoolean(PreferenceConfiguration.VR_ROOM_LIGHT_PREF_STRING, on)
                     .apply();
         }
@@ -2193,7 +2486,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if (prefConfig != null) {
                 prefConfig.vrHeadLocked = on;
             }
-            PreferenceManager.getDefaultSharedPreferences(prefsContext).edit()
+            prefConfig.vrSettings.edit()
                     .putBoolean(PreferenceConfiguration.VR_HEAD_LOCKED_PREF_STRING, on)
                     .apply();
         }
@@ -2202,7 +2495,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if (prefConfig != null) {
                 prefConfig.vrPointerSleep = on;
             }
-            PreferenceManager.getDefaultSharedPreferences(prefsContext).edit()
+            prefConfig.vrSettings.edit()
                     .putBoolean(PreferenceConfiguration.VR_POINTER_SLEEP_PREF_STRING, on)
                     .apply();
             FileLog.event("pointer sleep " + (on ? "on" : "off") + " saved");
@@ -2213,7 +2506,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if (prefConfig != null) {
                 prefConfig.vrClickSound = on;
             }
-            PreferenceManager.getDefaultSharedPreferences(prefsContext).edit()
+            prefConfig.vrSettings.edit()
                     .putBoolean(PreferenceConfiguration.VR_CLICK_SOUND_PREF_STRING, on)
                     .apply();
             FileLog.event("click sound " + (on ? "on" : "off") + " saved");
@@ -2223,7 +2516,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if (prefConfig != null) {
                 prefConfig.vrControllerModel = on;
             }
-            PreferenceManager.getDefaultSharedPreferences(prefsContext).edit()
+            prefConfig.vrSettings.edit()
                     .putBoolean(PreferenceConfiguration.VR_CONTROLLER_MODEL_PREF_STRING, on)
                     .apply();
             FileLog.event("controller model " + (on ? "on" : "off") + " saved");
@@ -2233,7 +2526,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if (prefConfig != null) {
                 prefConfig.vrHeadAimSensitivity = value;
             }
-            PreferenceManager.getDefaultSharedPreferences(prefsContext).edit()
+            prefConfig.vrSettings.edit()
                     .putInt(PreferenceConfiguration.VR_HEAD_AIM_SENSITIVITY_PREF_STRING, value)
                     .apply();
             FileLog.event("head aim sensitivity " + value + " saved");
@@ -2242,7 +2535,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if (prefConfig != null) {
                 prefConfig.vrHeadAimDeadZone = value;
             }
-            PreferenceManager.getDefaultSharedPreferences(prefsContext).edit()
+            prefConfig.vrSettings.edit()
                     .putInt(PreferenceConfiguration.VR_HEAD_AIM_DEADZONE_PREF_STRING, value)
                     .apply();
             FileLog.event("head aim dead zone " + value + " saved");
@@ -2251,7 +2544,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if (prefConfig != null) {
                 prefConfig.vrAmbilightLevel = value;
             }
-            PreferenceManager.getDefaultSharedPreferences(prefsContext).edit()
+            prefConfig.vrSettings.edit()
                     .putInt(PreferenceConfiguration.VR_AMBILIGHT_LEVEL_PREF_STRING, value)
                     .apply();
         }
@@ -2262,7 +2555,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if (prefConfig != null) {
                 prefConfig.vrStereoSeparation = value;
             }
-            SharedPreferences saved = PreferenceManager.getDefaultSharedPreferences(prefsContext);
+            SharedPreferences saved = prefConfig.vrSettings;
             saved.edit().putInt(PreferenceConfiguration.VR_SEPARATION_PREF_STRING, value).apply();
             FileLog.event("separation " + value + " saved, the preference holds "
                     + saved.getInt(PreferenceConfiguration.VR_SEPARATION_PREF_STRING, -1)
@@ -2273,7 +2566,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if (prefConfig != null) {
                 prefConfig.vrConvergence = value;
             }
-            PreferenceManager.getDefaultSharedPreferences(prefsContext).edit()
+            prefConfig.vrSettings.edit()
                     .putInt(PreferenceConfiguration.VR_CONVERGENCE_PREF_STRING, value)
                     .apply();
         }
@@ -2288,7 +2581,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 prefConfig.vrStereoSeparation = PreferenceConfiguration.defaultSeparation(model);
                 prefConfig.vrConvergence = PreferenceConfiguration.defaultConvergence(model);
             }
-            PreferenceManager.getDefaultSharedPreferences(prefsContext).edit()
+            prefConfig.vrSettings.edit()
                     .remove(PreferenceConfiguration.VR_SEPARATION_PREF_STRING)
                     .remove(PreferenceConfiguration.VR_CONVERGENCE_PREF_STRING)
                     .apply();
@@ -2305,7 +2598,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 prefConfig.vrPicture[row] = units;
             }
             String key = PreferenceConfiguration.pictureKey(row);
-            PreferenceManager.getDefaultSharedPreferences(prefsContext).edit()
+            prefConfig.vrSettings.edit()
                     .putInt(key, units)
                     .apply();
             FileLog.event("picture setting " + key + " = " + units + " saved");
@@ -2314,7 +2607,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             // Back to nothing stored, which reads as the picture as streamed,
             // and which the 2d seekbars show as their defaults
             SharedPreferences.Editor editor =
-                    PreferenceManager.getDefaultSharedPreferences(prefsContext).edit();
+                    prefConfig.vrSettings.edit();
             for (int row = 0; row < PICTURE_VALUES; row++) {
                 if (prefConfig != null) {
                     prefConfig.vrPicture[row] = PreferenceConfiguration.pictureDefault(row);
@@ -2344,7 +2637,7 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             return;
         }
         SharedPreferences.Editor editor =
-                PreferenceManager.getDefaultSharedPreferences(prefsContext).edit();
+                prefConfig.vrSettings.edit();
         String key;
         if (setting == SETTING_ROOM_GLOW) {
             key = PreferenceConfiguration.roomGlowKey(roomId);
@@ -2383,13 +2676,13 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
             sb.append(inputState[IN_POSE + i]);
         }
 
-        PreferenceManager.getDefaultSharedPreferences(prefsContext).edit()
+        prefConfig.vrSettings.edit()
                 .putString(PreferenceConfiguration.VR_SCREEN_POSE_PREF_STRING, sb.toString())
                 .apply();
     }
 
     private void restoreScreenPose() {
-        String saved = PreferenceManager.getDefaultSharedPreferences(prefsContext)
+        String saved = prefConfig.vrSettings
                 .getString(PreferenceConfiguration.VR_SCREEN_POSE_PREF_STRING, null);
         if (saved == null) {
             return;
@@ -2533,6 +2826,13 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
         if (depthReady) {
             sb.append('\n').append("Depth model: ").append(depthLabel);
         }
+        if (!switchedOff && prefConfig != null) {
+            switch (prefConfig.vrDepthMode) {
+                case DEPTH_MODE_HALF_SBS: sb.append("\n3D: half SBS"); break;
+                case DEPTH_MODE_FULL_SBS: sb.append("\n3D: full SBS"); break;
+                case DEPTH_MODE_TOP_BOTTOM: sb.append("\n3D: top and bottom"); break;
+            }
+        }
         if (switchedOff) {
             sb.append('\n').append(depthReady ? "3D: off, depth model idle" : "3D: off");
         }
@@ -2564,13 +2864,18 @@ public class XrRenderer implements SurfaceTexture.OnFrameAvailableListener {
         pendingFrames.incrementAndGet();
     }
 
+    // Activity exit can signal a retained session without blocking the UI.
+    public void requestStop() {
+        stopping = true;
+    }
+
     /**
      * Stops the frame loop and destroys the OpenXR session. The codec-facing
      * surface stays valid until cleanup(). The join is bounded by one
      * xrWaitFrame period plus teardown.
      */
     public void prepareForStop() {
-        stopping = true;
+        requestStop();
 
         if (renderThread != null) {
             try {

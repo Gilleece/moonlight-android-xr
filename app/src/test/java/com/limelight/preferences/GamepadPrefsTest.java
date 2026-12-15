@@ -31,7 +31,7 @@ import static org.junit.Assert.assertTrue;
  * Gamepad mode's shortcut on the controllers: its key, values and default,
  * where the settings screen has it, how the settings and report lines say it,
  * the toast and Display tab words for each, and that every language words it.
- * The mode itself is never a setting: every session starts as the pointer.
+ * Startup is independent of the shortcut and defaults to the pointer.
  */
 public class GamepadPrefsTest {
 
@@ -151,8 +151,15 @@ public class GamepadPrefsTest {
     }
 
     @Test
-    public void noSessionStartsInGamepadMode() throws Exception {
-        // The start mode setting is gone, its list, its words and its field
+    public void startupDefaultsToPointerAndIgnoresTheRetiredVrKey() throws Exception {
+        Element start = entry("ListPreference", "stream_start_input");
+        assertNotNull(start);
+        assertEquals("pointer", start.getAttributeNS(ANDROID, "defaultValue"));
+        assertEquals("@array/stream_input_values", start.getAttributeNS(ANDROID, "entryValues"));
+        assertEquals(StreamProfile.Field.INPUT.choices, array("stream_input_values"));
+        assertEquals("@string/vr_toast_pointer_mode", array("stream_input_names").get(0));
+        assertEquals("@string/vr_toast_gamepad_mode", array("stream_input_names").get(1));
+        assertFalse(XrProfile.isVr("stream_start_input"));
         assertNull(entry("ListPreference", "list_vr_controller_mode"));
         assertTrue(array("vr_controller_mode_values").isEmpty());
         for (String dir : LANGUAGES) {

@@ -22,6 +22,17 @@ public class DepthPairPrefsTest {
     private static final String MIDAS = PreferenceConfiguration.VR_DEPTH_SOURCE_MIDAS;
 
     @Test
+    public void legacySeparationCannotExceedTheCurrentTrack() {
+        FakePrefs prefs = new FakePrefs();
+        for (int value = 0; value <= 50; value++) {
+            prefs.putInt(PreferenceConfiguration.VR_SEPARATION_PREF_STRING, value);
+            assertEquals(Math.min(value, XrShared.COG_SEP_STEPS),
+                    PreferenceConfiguration.storedSeparation(prefs, ZIPDEPTH));
+            assertEquals(value, prefs.getInt(PreferenceConfiguration.VR_SEPARATION_PREF_STRING, -1));
+        }
+    }
+
+    @Test
     public void eachModelHasItsOwnDefaults() {
         assertEquals(6, PreferenceConfiguration.defaultSeparation(ZIPDEPTH));
         assertEquals(50, PreferenceConfiguration.defaultConvergence(ZIPDEPTH));

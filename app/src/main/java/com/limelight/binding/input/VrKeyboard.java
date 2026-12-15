@@ -27,15 +27,22 @@ public final class VrKeyboard {
 
     // In the order they go down, and come back up the other way
     private static final int[] MOD_BITS = { XrShared.KB_MOD_CTRL, XrShared.KB_MOD_ALT,
-                                            XrShared.KB_MOD_WIN };
-    private static final short[] MOD_KEYS = { VK_LCONTROL, VK_LMENU, VK_LWIN };
+                                            XrShared.KB_MOD_WIN, XrShared.KB_MOD_SHIFT };
+    private static final short[] MOD_KEYS = { VK_LCONTROL, VK_LMENU, VK_LWIN, VK_SHIFT };
 
     private final Sink sink;
+    private final boolean textInput;
+    private final boolean[] bindings = new boolean[256];
     // The modifiers the host has been told are down
     private int held;
 
     public VrKeyboard(Sink sink) {
+        this(sink, false);
+    }
+
+    public VrKeyboard(Sink sink, boolean textInput) {
         this.sink = sink;
+        this.textInput = textInput;
     }
 
     /** The modifiers the host has been told are down, KB_MOD_ bits. */
@@ -49,9 +56,15 @@ public final class VrKeyboard {
      * down: the keyboard says when they go out.
      */
     public synchronized void type(int code, int mods) {
-        hold(held | mods);
+        // The other hand may have consumed a one-shot modifier earlier this frame.
+        hold(mods);
         byte modifiers = (byte)mods;
-        if (code >= XrShared.KB_CODE_VK) {
+        // Text follows the visible key even on a host with a different layout.
+        // Navigation, control keys and shortcuts still need actual key events.
+        if (textInput && held == 0 && code >= 32 && code < 127) {
+            sink.text(String.valueOf((char)code));
+        }
+        else if (code >= XrShared.KB_CODE_VK) {
             press((short)(code - XrShared.KB_CODE_VK), modifiers);
         }
         else if (code == 8 || code == 9 || code == 13 || code == 32
@@ -64,9 +77,10 @@ public final class VrKeyboard {
         else if (code >= 'A' && code <= 'Z') {
             // Shift is held around the letter and named in the modifier as
             // well, so hosts that read either one see the capital
-            sink.key(VK_SHIFT, KeyboardPacket.KEY_DOWN, modifiers);
+            boolean shifted = (held & XrShared.KB_MOD_SHIFT) != 0;
+            if (!shifted) sink.key(VK_SHIFT, KeyboardPacket.KEY_DOWN, modifiers);
             press((short)code, (byte)(modifiers | KeyboardPacket.MODIFIER_SHIFT));
-            sink.key(VK_SHIFT, KeyboardPacket.KEY_UP, modifiers);
+            if (!shifted) sink.key(VK_SHIFT, KeyboardPacket.KEY_UP, modifiers);
         }
         else if (mods != 0 && punctuationKey(code) != 0) {
             // Text cannot carry a modifier, so Ctrl and the minus key go as
@@ -99,8 +113,17 @@ public final class VrKeyboard {
         }
     }
 
-    /** Lets go of anything still held, as the stream ends. */
+    public synchronized void binding(int key, boolean down) {
+        if (key <= 0 || key >= bindings.length || bindings[key] == down) return;
+        bindings[key] = down;
+        sink.key((short)key, down ? KeyboardPacket.KEY_DOWN : KeyboardPacket.KEY_UP, (byte)held);
+    }
+
+    /** Release keys before modifiers on disconnect or headset removal. */
     public synchronized void releaseAll() {
+        for (int key = 1; key < bindings.length; key++) {
+            if (bindings[key]) binding(key, false);
+        }
         hold(0);
     }
 
@@ -114,7 +137,7 @@ public final class VrKeyboard {
      * own on it, or 0. The shifted ones would need a shift as well, and go as
      * text.
      */
-    static short punctuationKey(int code) {
+    public static short punctuationKey(int code) {
         switch (code) {
             case ';': return 0xBA;
             case '=': return 0xBB;

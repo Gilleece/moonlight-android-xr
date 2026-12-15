@@ -14,7 +14,8 @@ TESTS := $(OUT)/test_math $(OUT)/test_depthmap $(OUT)/test_atlas $(OUT)/test_roo
          $(OUT)/test_layout $(OUT)/test_audio $(OUT)/test_rate $(OUT)/test_gate \
          $(OUT)/test_pinch $(OUT)/test_notice $(OUT)/test_glow $(OUT)/test_grade \
          $(OUT)/test_keys $(OUT)/test_controller $(OUT)/test_headaim $(OUT)/test_gamepad \
-         $(OUT)/test_videoproj
+         $(OUT)/test_videoproj $(OUT)/test_rtp_gaps $(OUT)/test_desktop $(OUT)/test_motion \
+         $(OUT)/test_diagnostics $(OUT)/test_deck $(OUT)/test_pad_profile $(OUT)/test_stream_network
 
 .PHONY: test clean
 
@@ -121,3 +122,34 @@ $(OUT)/test_audio: test_audio.c check.h $(AUDIO)/xr_audio.c $(AUDIO)/xr_audio.h
 
 clean:
 	rm -rf $(OUT)
+
+$(OUT)/test_rtp_gaps: test_rtp_gaps.c check.h ../../main/jni/moonlight-core/rtp_gaps.h
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) -o $@ test_rtp_gaps.c
+
+$(OUT)/test_desktop: test_desktop.c check.h $(SRC)/xr_desktop.c $(SRC)/xr_desktop.h $(SRC)/xr_shared.h $(SRC)/xr_math.c $(SRC)/xr_math.h
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) $(INCLUDES) -o $@ test_desktop.c $(SRC)/xr_desktop.c $(SRC)/xr_math.c -lm
+
+MOTION_SRC := $(SRC)/xr_motion.c $(SRC)/xr_gamepad.c $(SRC)/xr_headaim.c $(SRC)/xr_math.c
+$(OUT)/test_motion: test_motion.c check.h $(MOTION_SRC) $(MOTION_SRC:.c=.h) $(SRC)/xr_shared.h
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) $(INCLUDES) -o $@ test_motion.c $(MOTION_SRC) -lm
+
+$(OUT)/test_diagnostics: test_diagnostics.c check.h $(SRC)/xr_diagnostics.h $(SRC)/xr_shared.h
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) $(INCLUDES) -o $@ test_diagnostics.c -lm
+
+$(OUT)/test_deck: test_deck.c check.h $(SRC)/xr_deck.h $(SRC)/xr_shared.h $(SRC)/xr_math.c $(SRC)/xr_math.h
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) $(INCLUDES) -o $@ test_deck.c $(SRC)/xr_math.c -lm
+
+PAD_SRC := $(SRC)/xr_pad_profile.c $(MOTION_SRC)
+$(OUT)/test_pad_profile: test_pad_profile.c check.h $(PAD_SRC) $(PAD_SRC:.c=.h) $(SRC)/xr_shared.h
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) $(INCLUDES) -o $@ test_pad_profile.c $(PAD_SRC) -lm
+
+CORE := ../../main/jni/moonlight-core
+$(OUT)/test_stream_network: test_stream_network.c check.h $(CORE)/stream_network.c $(CORE)/stream_network.h
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) -I$(CORE) -o $@ test_stream_network.c $(CORE)/stream_network.c -pthread

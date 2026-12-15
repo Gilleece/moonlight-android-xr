@@ -128,7 +128,7 @@ public class MoonBridge {
 
     private static AudioRenderer audioRenderer;
     private static VideoDecoderRenderer videoRenderer;
-    private static NvConnectionListener connectionListener;
+    private static volatile NvConnectionListener connectionListener;
 
     static {
         System.loadLibrary("moonlight-core");
@@ -287,9 +287,10 @@ public class MoonBridge {
     }
 
     public static void bridgeClConnectionTerminated(int errorCode) {
-        if (connectionListener != null) {
-            connectionListener.connectionTerminated(errorCode);
-        }
+        // The common library dispatches termination on a detached thread.
+        // Never look up a second listener if teardown races this callback.
+        NvConnectionListener listener = connectionListener;
+        if (listener != null) listener.connectionTerminated(errorCode);
     }
 
     public static void bridgeClRumble(short controllerNumber, short lowFreqMotor, short highFreqMotor) {
@@ -348,7 +349,7 @@ public class MoonBridge {
                                               int clientRefreshRateX100,
                                               byte[] riAesKey, byte[] riAesIv,
                                               int videoCapabilities,
-                                              int colorSpace, int colorRange);
+                                              int colorSpace, int colorRange, long networkHandle);
 
     public static native void stopConnection();
 
@@ -409,6 +410,10 @@ public class MoonBridge {
 
     // The RTT is in the top 32 bits, and the RTT variance is in the bottom 32 bits
     public static native long getEstimatedRttInfo();
+
+    public static native void enableVideoProbe(boolean enable);
+    // Expected video RTP packets in the high word, sequence gaps in the low word.
+    public static native long getVideoPackets();
 
     public static native String getLaunchUrlQueryParameters();
 

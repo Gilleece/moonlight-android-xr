@@ -9,5 +9,8 @@
     android:focusable="true"
     android:focusableInTouchMode="true"
     android:nextFocusLeft="@id/settingsButton"
+    android:listSelector="@drawable/moon_grid"
+    android:verticalSpacing="6dp"
+    android:paddingTop="6dp"
     android:clipToPadding="false"
     android:gravity="center"/>

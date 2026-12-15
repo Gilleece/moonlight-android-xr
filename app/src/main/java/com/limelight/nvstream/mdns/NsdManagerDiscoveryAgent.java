@@ -1,5 +1,6 @@
 package com.limelight.nvstream.mdns;
 
+import com.limelight.wired.WiredLink;
 import android.annotation.TargetApi;
 import android.content.Context;
 import android.net.nsd.NsdManager;
@@ -97,6 +98,7 @@ public class NsdManagerDiscoveryAgent extends MdnsDiscoveryAgent {
                         return;
                     }
 
+                    if (WiredLink.owns(nsdServiceInfo.getNetwork())) return;
                     LimeLog.info("NSD: Machine appeared: " + nsdServiceInfo.getServiceName());
 
                     NsdManager.ServiceInfoCallback serviceInfoCallback = new NsdManager.ServiceInfoCallback() {
@@ -137,6 +139,7 @@ public class NsdManagerDiscoveryAgent extends MdnsDiscoveryAgent {
                         return;
                     }
 
+                    if (WiredLink.owns(nsdServiceInfo.getNetwork())) return;
                     LimeLog.info("NSD: Machine lost: " + nsdServiceInfo.getServiceName());
 
                     NsdManager.ServiceInfoCallback serviceInfoCallback = serviceCallbacks.remove(nsdServiceInfo.getServiceName());

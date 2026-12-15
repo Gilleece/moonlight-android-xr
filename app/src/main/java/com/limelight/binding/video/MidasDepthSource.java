@@ -117,6 +117,12 @@ public class MidasDepthSource implements DepthSource {
             // int8 dynamic range copy on the CPU instead
             new Route("zipdepth_256_int8dr.tflite", DepthSize.square(256), false, CPU_THREADS));
 
+    // The public Nightfall weights use the same input and depth units as ZipDepth.
+    public static final Spec EDGEPAD = new Spec(PreferenceConfiguration.VR_DEPTH_SOURCE_EDGEPAD,
+            "EdgePad", ZIPDEPTH_SEPARATION, PreferenceConfiguration.DEFAULT_VR_CONVERGENCE,
+            new Route("edgepad_512x288_fp16.tflite", new DepthSize(512, 288), true, CPU_THREADS),
+            ZIPDEPTH.route(true));
+
     // The same on both generations, though a Gen 1 headset is never offered it.
     // The pair every session started on before there was a second model.
     public static final Spec MIDAS = new Spec(PreferenceConfiguration.VR_DEPTH_SOURCE_MIDAS,
@@ -165,15 +171,16 @@ public class MidasDepthSource implements DepthSource {
         this.route = route;
     }
 
-    /** The model a list_vr_depth_source value names, ZipDepth for anything but MiDaS. */
+    /** The model a list_vr_depth_source value names, ZipDepth for patterns and unknown keys. */
     public static Spec specFor(String value) {
+        if (EDGEPAD.key.equals(value)) return EDGEPAD;
         return MIDAS.key.equals(value) ? MIDAS : ZIPDEPTH;
     }
 
     /** The models a headset offers, in the order the settings list them. */
     public static List<Spec> offeredSpecs(boolean gen1) {
         List<Spec> offered = new ArrayList<>();
-        for (Spec spec : new Spec[] { ZIPDEPTH, MIDAS }) {
+        for (Spec spec : new Spec[] { EDGEPAD, ZIPDEPTH, MIDAS }) {
             if (PreferenceConfiguration.isDepthSourceOffered(spec.key, gen1)) {
                 offered.add(spec);
             }

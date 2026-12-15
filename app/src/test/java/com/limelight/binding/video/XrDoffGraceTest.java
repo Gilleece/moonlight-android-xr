@@ -204,4 +204,40 @@ public class XrDoffGraceTest {
         assertEquals(HOLD, g.activityStopped(30_000));
         assertEquals(RESUME, g.activityStarted(31_000));
     }
+
+    @Test public void transportExpiresOnceAndWaitsForBothReturnSignals() {
+        for (boolean focusFirst : new boolean[]{true, false}) {
+            XrDoffGrace g = new XrDoffGrace(true, true);
+            g.focused(0);
+            assertEquals(HOLD, g.sessionAway(100));
+            assertEquals(NOTHING, g.activityStopped(200));
+            assertEquals(END, g.tick(60100));
+            assertTrue(g.holding());
+            assertEquals(NOTHING, g.tick(90000));
+            assertEquals(NOTHING, focusFirst ? g.focused(100000) : g.activityStarted(100000));
+            assertEquals(RESUME, focusFirst ? g.activityStarted(100001) : g.focused(100001));
+            assertFalse(g.holding());
+            assertEquals(HOLD, g.activityStopped(110000));
+            assertEquals(RESUME, g.activityStarted(111000));
+        }
+    }
+
+    @Test public void sleepingThroughTimerExpiresAtReturnWithoutAnotherSignal() {
+        XrDoffGrace g = new XrDoffGrace(true, true);
+        g.focused(0);
+        g.sessionAway(500);
+        assertEquals(END, g.focused(70000));
+        assertFalse(g.holding());
+        assertEquals(NOTHING, g.tick(70001));
+    }
+
+    @Test public void deliberateExitDuringExtendedHoldIsFinal() {
+        XrDoffGrace g = new XrDoffGrace(true, true);
+        g.activityStopped(0);
+        assertEquals(END, g.tick(GRACE_MS));
+        g.cancel(61000);
+        assertEquals(NOTHING, g.activityStarted(62000));
+        assertEquals(NOTHING, g.focused(63000));
+        assertEquals(END, new XrDoffGrace(false, true).activityStopped(0));
+    }
 }

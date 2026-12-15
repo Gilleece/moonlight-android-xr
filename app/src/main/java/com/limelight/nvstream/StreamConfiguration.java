@@ -145,7 +145,6 @@ public class StreamConfiguration {
         this.remote = STREAM_CFG_AUTO;
         this.sops = true;
         this.enableAdaptiveResolution = false;
-        this.audioConfiguration = MoonBridge.AUDIO_CONFIGURATION_STEREO;
         this.supportedVideoFormats = MoonBridge.VIDEO_FORMAT_H264;
         this.attachedGamepadMask = 0;
     }
@@ -195,7 +194,7 @@ public class StreamConfiguration {
     }
 
     public MoonBridge.AudioConfiguration getAudioConfiguration() {
-        return audioConfiguration;
+        return audioConfiguration != null ? audioConfiguration : MoonBridge.AUDIO_CONFIGURATION_STEREO;
     }
     
     public int getSupportedVideoFormats() {

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moon_close" translatable="false">×</string>
+    <string name="moon_open" translatable="false">%1$s\u2003›</string>
+    <color name="moon_navy">#070B16</color>
+    <color name="moon_white">#F8FAFC</color>
+    <color name="moon_slate">#CBD5E1</color>
+    <color name="moon_purple">#8B5CF6</color>
+    <color name="moon_lavender">#C4B5FD</color>
+    <color name="moon_tile">#242640</color>
+    <color name="moon_active">#6045B3</color>
+    <color name="moon_line">#38C4B5FD</color>
+    <color name="moon_surface">#131529</color>
+
+    <style name="MoonDialog" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/moon_dialog</item>
+        <item name="android:colorBackground">@color/moon_surface</item>
+        <item name="android:colorAccent">@color/moon_lavender</item>
+        <item name="android:colorControlActivated">@color/moon_lavender</item>
+        <item name="android:colorControlHighlight">@color/moon_line</item>
+    </style>
+
+    <style name="MoonTool" parent="android:Widget.Material.Button.Borderless">
+        <item name="android:background">@drawable/moon_tool</item>
+        <item name="android:padding">15dp</item>
+        <item name="android:tint">@color/moon_slate</item>
+    </style>
+</resources>

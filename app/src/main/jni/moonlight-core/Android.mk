@@ -40,6 +40,8 @@ LOCAL_SRC_FILES := moonlight-common-c/src/AudioStream.c \
                    moonlight-common-c/enet/protocol.c \
                    moonlight-common-c/enet/unix.c \
                    moonlight-common-c/enet/win32.c \
+                   stream_network.c \
+                   video_probe.c \
                    simplejni.c \
                    callbacks.c \
                    minisdl.c \
@@ -56,10 +58,11 @@ ifeq ($(NDK_DEBUG),1)
 LOCAL_CFLAGS += -DLC_DEBUG
 endif
 
-LOCAL_LDLIBS := -llog
+LOCAL_LDLIBS := -llog -ldl
+LOCAL_LDFLAGS += -Wl,--wrap=socket -Wl,--wrap=resolveHostName
 
 LOCAL_STATIC_LIBRARIES := libopus libcrypto cpufeatures
-LOCAL_LDFLAGS += -Wl,--exclude-libs,ALL
+LOCAL_LDFLAGS += -Wl,--wrap=RtpvAddPacket -Wl,--wrap=RtpvGetCurrentFrameNumber -Wl,--exclude-libs,ALL
 
 LOCAL_BRANCH_PROTECTION := standard
 

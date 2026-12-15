@@ -165,6 +165,22 @@ void depthTauBlend(float* avg, const float* v, int count, float alpha, int seed)
     }
 }
 
+// Damp jitter relative to the recent scene range. Let motion and cuts
+// through quickly, so the extra history does not trail a moving subject.
+void depthStableBlend(float* avg, const float* values, int count, float alpha, float scale) {
+    for (int i = 0; i < count; i++) {
+        float x = values[i], a = avg[i];
+        if (!isfinite(x)) continue;
+        if (!isfinite(a)) {
+            avg[i] = x;
+            continue;
+        }
+        float movement = fminf(1.0f, fabsf(x - a) * scale * 12.0f);
+        float weight = alpha * 0.32f + (1.0f - alpha * 0.32f) * movement * movement;
+        avg[i] = a + weight * (x - a);
+    }
+}
+
 void depthRangeStep(DepthRange* r, float lo, float hi, float dtSec, float tauSec) {
     if (!r->valid || !(tauSec > 0.0f)) {
         r->lo = lo;

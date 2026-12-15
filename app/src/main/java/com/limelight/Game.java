@@ -1,6 +1,8 @@
 package com.limelight;
 
 
+import com.limelight.wired.StreamRoute;
+import com.limelight.wired.WiredLink;
 import com.limelight.binding.PlatformBinding;
 import com.limelight.binding.audio.AndroidAudioRenderer;
 import com.limelight.binding.input.ControllerHandler;
@@ -22,10 +24,14 @@ import com.limelight.binding.video.MediaCodecHelper;
 import com.limelight.binding.video.PerfOverlayListener;
 import com.limelight.binding.video.XrDoffHold;
 import com.limelight.binding.video.XrRenderer;
+import com.limelight.binding.video.DiagnosticSession;
+import com.limelight.calibration.StreamSample;
 import com.limelight.binding.video.XrStartFailure;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.NvConnectionListener;
 import com.limelight.nvstream.StreamConfiguration;
+import com.limelight.nvstream.StreamRecovery;
+import com.limelight.nvstream.wol.WakeOnLanSender;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
@@ -35,6 +41,9 @@ import com.limelight.nvstream.input.MouseButtonPacket;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.GlPreferences;
 import com.limelight.preferences.PreferenceConfiguration;
+import com.limelight.preferences.XrProfile;
+import com.limelight.calibration.Mode;
+import com.limelight.preferences.StreamProfile;
 import com.limelight.ui.GameGestures;
 import com.limelight.ui.StreamView;
 import com.limelight.utils.Dialog;
@@ -46,6 +55,7 @@ import com.limelight.utils.UiHelper;
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.PictureInPictureParams;
 import android.app.Service;
 import android.content.ComponentName;
@@ -89,6 +99,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.security.cert.CertificateException;
@@ -98,7 +109,7 @@ import java.util.Locale;
 
 
 public class Game extends Activity implements SurfaceHolder.Callback,
-        OnGenericMotionListener, OnTouchListener, NvConnectionListener, EvdevListener,
+        OnGenericMotionListener, OnTouchListener, EvdevListener,
         OnSystemUiVisibilityChangeListener, GameGestures, StreamView.InputCallbacks,
         PerfOverlayListener, UsbDriverService.UsbDriverStateListener, View.OnKeyListener,
         XrRenderer.InputListener, XrRenderer.SessionListener {
@@ -128,11 +139,27 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private PreferenceConfiguration prefConfig;
     private SharedPreferences tombstonePrefs;
 
-    private NvConnection conn;
+    private volatile NvConnection conn;
+    private volatile Attempt attempt;
+    private StreamRecovery recovery;
+    private WiredLink wired;
+    private StreamRoute route;
+    private final Runnable cableChanged = this::onCableChanged;
+    private boolean recoverable, activityStarted, tearingDown, localStream;
+    private boolean decoderHdr, decoderMetered;
+    private boolean restoreGrab = true;
+    private int wakeNotice;
+    private long wakeNoticeUntil, teardownDeadline;
+    private String decoderGl;
+    private XrRenderer retainedXr;
+    private DiagnosticSession diagnostics;
+    private AlertDialog progressDialog;
+    private final Handler recoveryHandler = new Handler(Looper.getMainLooper());
+    private final Runnable countdown = this::updateRecovery;
     private SpinnerDialog spinner;
     private boolean displayedFailureDialog = false;
     private boolean connecting = false;
-    private boolean connected = false;
+    private volatile boolean connected = false;
     private boolean autoEnterPip = false;
     private boolean surfaceCreated = false;
     private boolean attemptedConnection = false;
@@ -159,7 +186,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private int requestedNotificationOverlayVisibility = View.GONE;
     private TextView performanceOverlayView;
 
-    private MediaCodecDecoderRenderer decoderRenderer;
+    private volatile MediaCodecDecoderRenderer decoderRenderer;
     // Kept for its underrun count on the stats
     private volatile AndroidAudioRenderer audioRenderer;
     private boolean reportedCrash;
@@ -198,6 +225,32 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     // XrDoffGrace; and whether pointer input is held back meanwhile
     private XrDoffHold doffHold;
     private volatile boolean vrInputHeld;
+    private final Object xrInputLock = new Object();
+    private volatile long xrGeneration = 1;
+    private int xrMouseButtons;
+    private volatile long padEpoch;
+    private volatile boolean xrPaused, xrWindowAway;
+
+    @Override public Object vrInputLock() { return xrInputLock; }
+
+    @Override public long vrInputGeneration() {
+        return connected && !vrInputHeld && !xrPaused && !xrWindowAway ? xrGeneration : 0;
+    }
+
+    // Close the previous frame's gate before releasing anything. The renderer
+    // may already be asleep, or mid-frame when the transport changes.
+    private void suspendXrInput() {
+        synchronized (xrInputLock) {
+            xrGeneration++;
+            xrMouseButtons = 0;
+            if (vrClickAnchor != null) vrClickAnchor.onLeftUp();
+            if (vrKeyboard != null) vrKeyboard.releaseAll();
+            if (connected) {
+                controllerHandler.reportXrPad(0, (byte)0, (byte)0, (short)0, (short)0, (short)0, (short)0);
+                conn.releaseMouseButtons();
+            }
+        }
+    }
 
     // Last absolute position sent from the VR pointer, so a still controller
     // does not repeat the same position every frame
@@ -241,10 +294,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public static final String EXTRA_APP_NAME = "AppName";
     public static final String EXTRA_APP_ID = "AppId";
     public static final String EXTRA_UNIQUEID = "UniqueId";
+    public static final String EXTRA_CODEC_MASK = "CodecMask";
+    public static final String EXTRA_FOUR_K = "Supports4K";
+    public static final String EXTRA_RESUME_ONLY = "ResumeOnly";
+    public static final String EXTRA_PC_MAC = "PcMac";
     public static final String EXTRA_PC_UUID = "UUID";
     public static final String EXTRA_PC_NAME = "PcName";
     public static final String EXTRA_APP_HDR = "HDR";
     public static final String EXTRA_SERVER_CERT = "ServerCert";
+    public static final String EXTRA_IDLE_ONLY = "IdleOnly";
     public static final String EXTRA_RETURN_TO_PC_VIEW = "ReturnToPcView";
     // Carried by the flat activity when the immersive one gave up on VR, so
     // the user is told why the stream is a panel rather than left guessing
@@ -295,34 +353,28 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 getResources().getString(R.string.conn_establishing_msg), true);
 
         // Read the stream preferences
-        prefConfig = PreferenceConfiguration.readPreferences(this);
+        prefConfig = PreferenceConfiguration.readPreferences(this, XrProfile.forGame(this,
+                getIntent().getStringExtra(EXTRA_PC_UUID), getIntent().getIntExtra(EXTRA_APP_ID, -1)));
+        if (getIntent().getBooleanExtra(EXTRA_VR_UNAVAILABLE, false)) prefConfig.enableVrMode = false;
+        if (prefConfig.enableVrMode) {
+            // The XR Stats switch saves into the game's VR snapshot, when present.
+            prefConfig.enablePerfOverlay = prefConfig.vrSettings.getBoolean(
+                    PreferenceConfiguration.ENABLE_PERF_OVERLAY_STRING, prefConfig.enablePerfOverlay);
+        }
+        if (WiredLink.dedicated(getIntent())) {
+            wired = WiredLink.get(getIntent().getStringExtra(EXTRA_PC_UUID));
+            route = wired == null ? null : wired.usb();
+        }
+        StreamProfile.Base base = StreamProfile.resolve(this, prefConfig,
+                getIntent().getStringExtra(EXTRA_PC_UUID), getIntent().getIntExtra(EXTRA_APP_ID, -1),
+                getIntent().getIntExtra(EXTRA_CODEC_MASK, 0), getIntent().getBooleanExtra(EXTRA_FOUR_K, false));
+        if (base == StreamProfile.Base.UNAVAILABLE) {
+            boolean customised = StreamProfile.saved(this, getIntent().getStringExtra(EXTRA_PC_UUID),
+                    getIntent().getIntExtra(EXTRA_APP_ID, -1));
+            Toast.makeText(this, customised ? R.string.profile_fallback : R.string.cal_fallback,
+                    Toast.LENGTH_LONG).show();
+        }
         tombstonePrefs = Game.this.getSharedPreferences("DecoderTombstone", 0);
-        doffHold = new XrDoffHold(prefConfig.vrDoffGrace, new XrDoffHold.Owner() {
-            @Override
-            public void onDoffHold() {
-                vrInputHeld = true;
-                AndroidAudioRenderer audio = audioRenderer;
-                if (audio != null) {
-                    audio.setMuted(true);
-                }
-            }
-
-            @Override
-            public void onDoffResume() {
-                vrInputHeld = false;
-                AndroidAudioRenderer audio = audioRenderer;
-                if (audio != null) {
-                    audio.setMuted(false);
-                }
-            }
-
-            @Override
-            public void onDoffExpired() {
-                // As the exit button leaves
-                stopConnection();
-                finish();
-            }
-        });
 
         // Enter landscape unless we're on a square screen
         setPreferredOrientationForCurrentDisplay();
@@ -390,7 +442,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // Warn the user if they're on a metered connection
         ConnectivityManager connMgr = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-        if (connMgr.isActiveNetworkMetered()) {
+        if (route == null && connMgr.isActiveNetworkMetered()) {
             displayTransientMessage(getResources().getString(R.string.conn_metered));
         }
 
@@ -399,13 +451,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         try {
             highPerfWifiLock = wifiMgr.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Moonlight High Perf Lock");
             highPerfWifiLock.setReferenceCounted(false);
-            highPerfWifiLock.acquire();
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 lowLatencyWifiLock = wifiMgr.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "Moonlight Low Latency Lock");
                 lowLatencyWifiLock.setReferenceCounted(false);
-                lowLatencyWifiLock.acquire();
             }
+            setStreamingWifi(route == null || !route.usb);
         } catch (SecurityException e) {
             // Some Samsung Galaxy S10+/S10e devices throw a SecurityException from
             // WifiLock.acquire() even though we have android.permission.WAKE_LOCK in our manifest.
@@ -451,6 +502,75 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return;
         }
 
+        String uuid = getIntent().getStringExtra(EXTRA_PC_UUID);
+        boolean pairedTarget = serverCert != null && uuid != null && !uuid.isEmpty();
+        if (WiredLink.dedicated(getIntent()) && (route == null || !pairedTarget)) {
+            spinner.dismiss();
+            spinner = null;
+            displayedFailureDialog = true;
+            showStreamError(getString(R.string.conn_error_title), getString(R.string.usb_missing));
+            return;
+        }
+        if ((getIntent().getBooleanExtra(EXTRA_IDLE_ONLY, false) || getIntent().getBooleanExtra(EXTRA_RESUME_ONLY, false)) && !pairedTarget) {
+            spinner.dismiss();
+            spinner = null;
+            displayedFailureDialog = true;
+            showStreamError(getString(R.string.conn_error_title), getString(R.string.recovery_refused));
+            return;
+        }
+        recoverable = prefConfig.autoReconnect && pairedTarget;
+        recovery = new StreamRecovery(prefConfig.bitrate);
+        doffHold = new XrDoffHold(prefConfig.vrDoffGrace, recoverable, new XrDoffHold.Owner() {
+            @Override
+            public void onDoffHold() {
+                recovery.suspend();
+                if (diagnostics != null) diagnostics.pause(true);
+                recoveryHandler.removeCallbacks(countdown);
+                vrInputHeld = true;
+                suspendXrInput();
+                if (connected) conn.enableInput(false);
+                if (recovery.state() == StreamRecovery.State.TRYING) interruptStream(false);
+                AndroidAudioRenderer audio = audioRenderer;
+                if (audio != null) {
+                    audio.setMuted(true);
+                }
+            }
+
+            @Override
+            public void onDoffResume() {
+                recovery.resume();
+                // Teardown may have been frozen along with the application.
+                if (tearingDown) teardownDeadline = SystemClock.elapsedRealtime() + StreamRecovery.ATTEMPT_MS;
+                setStreamingWifi(route == null || !route.usb);
+                if (connected) {
+                    conn.enableInput(true);
+                    if (restoreGrab) setInputGrabState(true);
+                }
+                vrInputHeld = false;
+                if (connected) sampleStream(false);
+                updateRecovery();
+                AndroidAudioRenderer audio = audioRenderer;
+                if (audio != null) {
+                    audio.setMuted(false);
+                }
+            }
+
+            @Override
+            public void onDoffExpired() {
+                if (!recoverable || (!connected && !recovery.active())) {
+                    finish();
+                    return;
+                }
+                if (connected) interruptStream(false);
+                if (doffHold.holding()) {
+                    setStreamingWifi(false);
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+                // A sleeping headset may deliver the return before the timer.
+                if (!doffHold.holding()) onDoffResume();
+            }
+        });
+
         // Initialize the MediaCodec helper before creating the decoder
         GlPreferences glPrefs = GlPreferences.readPreferences(this);
         MediaCodecHelper.initialize(this, glPrefs.glRenderer);
@@ -489,25 +609,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             performanceOverlayView.setVisibility(View.VISIBLE);
         }
 
-        decoderRenderer = new MediaCodecDecoderRenderer(
-                this,
-                prefConfig,
-                new CrashListener() {
-                    @Override
-                    public void notifyCrash(Exception e) {
-                        // The MediaCodec instance is going down due to a crash
-                        // let's tell the user something when they open the app again
-
-                        // We must use commit because the app will crash when we return from this function
-                        tombstonePrefs.edit().putInt("CrashCount", tombstonePrefs.getInt("CrashCount", 0) + 1).commit();
-                        reportedCrash = true;
-                    }
-                },
-                tombstonePrefs.getInt("CrashCount", 0),
-                connMgr.isActiveNetworkMetered(),
-                willStreamHdr,
-                glPrefs.glRenderer,
-                this);
+        decoderMetered = route == null && connMgr.isActiveNetworkMetered();
+        decoderHdr = willStreamHdr;
+        decoderGl = glPrefs.glRenderer;
+        decoderRenderer = createDecoder();
 
         // Don't stream HDR if the decoder can't support it
         if (willStreamHdr && !decoderRenderer.isHevcMain10Hdr10Supported() && !decoderRenderer.isAv1Main10Supported()) {
@@ -578,17 +683,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
         }
 
-        StreamConfiguration config = new StreamConfiguration.Builder()
-                .setResolution(prefConfig.width, prefConfig.height)
-                .setLaunchRefreshRate(prefConfig.fps)
-                .setRefreshRate(chosenFrameRate)
+        if (prefConfig.enableVrMode) {
+            diagnostics = new DiagnosticSession(this, uuid, appId, prefConfig, base);
+        }
+        StreamConfiguration config = Mode.videoSettings(prefConfig, chosenFrameRate, supportedVideoFormats)
                 .setApp(app)
-                .setBitrate(prefConfig.bitrate)
                 .setEnableSops(prefConfig.enableSops)
                 .enableLocalAudioPlayback(prefConfig.playHostAudio)
                 .setMaxPacketSize(1392)
                 .setRemoteConfiguration(StreamConfiguration.STREAM_CFG_AUTO) // NvConnection will perform LAN and VPN detection
-                .setSupportedVideoFormats(supportedVideoFormats)
                 .setAttachedGamepadMask(gamepadMask)
                 .setClientRefreshRateX100((int)(displayRefreshRate * 100))
                 .setAudioConfiguration(prefConfig.audioConfiguration)
@@ -601,6 +704,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         FileLog.event("settings: res=" + prefConfig.width + "x" + prefConfig.height
                 + " fps=" + chosenFrameRate + " bitrate=" + prefConfig.bitrate
                 + " format=" + prefConfig.videoFormat + " hdr=" + willStreamHdr
+                + " base=" + base + " startGamepad=" + prefConfig.startGamepad + " startMotion=" + prefConfig.startMotion
                 + " pacing=" + prefConfig.framePacing + " vr=" + prefConfig.enableVrMode
                 + " depthMode=" + prefConfig.vrDepthMode
                 + " stereo3d=" + PreferenceConfiguration.stereoAtStartLabel(prefConfig.vrDepthMode)
@@ -644,9 +748,21 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // Initialize the connection
         conn = new NvConnection(getApplicationContext(),
-                new ComputerDetails.AddressTuple(host, port),
-                httpsPort, uniqueId, config,
+                route == null ? new ComputerDetails.AddressTuple(host, port) : route,
+                route == null ? httpsPort : route.httpsPort, uniqueId, config,
                 PlatformBinding.getCryptoProvider(this), serverCert);
+        boolean restoring = savedInstanceState != null;
+        if (restoring && (!recoverable || !savedInstanceState.getBoolean("resumeStream"))) {
+            finish();
+            return;
+        }
+        if (pairedTarget && (restoring || getIntent().getBooleanExtra(EXTRA_RESUME_ONLY, false)
+                || getIntent().getBooleanExtra(EXTRA_VR_UNAVAILABLE, false))) {
+            conn.requireResume(uuid);
+        } else if (getIntent().getBooleanExtra(EXTRA_IDLE_ONLY, false) || wired != null) {
+            conn.requireIdle(uuid);
+        }
+        if (wired != null) wired.watch(cableChanged);
         controllerHandler = new ControllerHandler(this, conn, this, prefConfig);
         // Gamepad mode's pad rumbles the session's own controllers
         controllerHandler.setXrRumble((low, high) -> {
@@ -667,22 +783,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             public void text(String text) {
                 conn.sendUtf8Text(text);
             }
-        });
+        }, prefConfig.vrTextInput);
 
         InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         inputManager.registerInputDeviceListener(keyboardTranslator, null);
 
-        // Initialize touch contexts
-        for (int i = 0; i < touchContextMap.length; i++) {
-            if (!prefConfig.touchscreenTrackpad) {
-                touchContextMap[i] = new AbsoluteTouchContext(conn, i, streamView);
-            }
-            else {
-                touchContextMap[i] = new RelativeTouchContext(conn, i,
-                        REFERENCE_HORIZ_RES, REFERENCE_VERT_RES,
-                        streamView, prefConfig);
-            }
-        }
+        initTouchContexts();
 
         if (prefConfig.onscreenController) {
             // create virtual onscreen controller
@@ -713,6 +819,54 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // The connection will be started when the surface gets created
         streamView.getHolder().addCallback(this);
+    }
+
+    private void setStreamingWifi(boolean active) {
+        for (WifiManager.WifiLock lock : new WifiManager.WifiLock[]{highPerfWifiLock, lowLatencyWifiLock}) {
+            if (lock == null || lock.isHeld() == active) continue;
+            try {
+                if (active) lock.acquire();
+                else lock.release();
+            } catch (SecurityException e) {
+                LimeLog.warning("Wi-Fi performance lock unavailable");
+            }
+        }
+    }
+
+    private MediaCodecDecoderRenderer createDecoder() {
+        return new MediaCodecDecoderRenderer(
+                this,
+                prefConfig,
+                new CrashListener() {
+                    @Override
+                    public void notifyCrash(Exception e) {
+                        // The MediaCodec instance is going down due to a crash
+                        // let's tell the user something when they open the app again
+
+                        // We must use commit because the app will crash when we return from this function
+                        tombstonePrefs.edit().putInt("CrashCount", tombstonePrefs.getInt("CrashCount", 0) + 1).commit();
+                        reportedCrash = true;
+                    }
+                },
+                tombstonePrefs.getInt("CrashCount", 0),
+                decoderMetered,
+                decoderHdr,
+                decoderGl,
+                this);
+    }
+
+    private void initTouchContexts() {
+        // Initialize touch contexts
+        for (int i = 0; i < touchContextMap.length; i++) {
+            if (!prefConfig.touchscreenTrackpad) {
+                touchContextMap[i] = new AbsoluteTouchContext(conn, i, streamView);
+            }
+            else {
+                touchContextMap[i] = new RelativeTouchContext(conn, i,
+                        REFERENCE_HORIZ_RES, REFERENCE_VERT_RES,
+                        streamView, prefConfig);
+            }
+        }
     }
 
     private void setPreferredOrientationForCurrentDisplay() {
@@ -921,6 +1075,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (this instanceof GameXR) {
+            xrWindowAway = !hasFocus;
+            if (!hasFocus) suspendXrInput();
+        }
 
         // We can't guarantee the state of modifiers keys which may have
         // lifted while focus was not on us. Clear the modifier state.
@@ -1213,8 +1371,21 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        // Never replay a launch intent after Android has reclaimed the process.
+        state.putBoolean("resumeStream", recoverable && prefConfig.vrDoffGrace && this instanceof GameXR
+                && (connected || recovery.active()) && !isFinishing() && !displayedFailureDialog);
+    }
+
+    @Override
     public void finish() {
-        // The launcher took its own task down so the 2d panels would not float
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runOnUiThread(this::finish);
+            return;
+        }
+        stopConnection();
+        // The Android panels closed so the 2d panels would not float
         // beside the stream, so there is no back stack to return to. Bring the
         // PC list back instead of dropping the user at the headset home screen.
         // This has to happen before we finish, otherwise it counts as a
@@ -1235,24 +1406,18 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     protected void onDestroy() {
         super.onDestroy();
 
+        // A guarded launch can end during creation, before onStop can dismiss the spinner.
+        SpinnerDialog.closeDialogs(this);
         FileLog.event("session ended");
+        stopConnection();
 
         // The stream may still have been starting up when this activity went
         // away, in which case the normal decoder teardown never runs and the
         // XR session outlives us
-        if (decoderRenderer != null) {
+        if (decoderRenderer != null && !decoderRenderer.isXrRetained()) {
             decoderRenderer.stopXrRenderer();
         }
-        // And one held through a stop for the headset never met the stop that
-        // ends it, at the launch or after a doff
         headsetHoldHandler.removeCallbacks(headsetHoldOver);
-        boolean doffHeld = doffHold != null && doffHold.holding();
-        if (doffHold != null) {
-            doffHold.cancel();
-        }
-        if (stoppedForHeadset || doffHeld) {
-            stopConnection();
-        }
 
         if (controllerHandler != null) {
             controllerHandler.destroy();
@@ -1262,12 +1427,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             inputManager.unregisterInputDeviceListener(keyboardTranslator);
         }
 
-        if (lowLatencyWifiLock != null) {
-            lowLatencyWifiLock.release();
-        }
-        if (highPerfWifiLock != null) {
-            highPerfWifiLock.release();
-        }
+        setStreamingWifi(false);
 
         if (connectedToUsbDriverService) {
             // Unbind from the discovery service
@@ -1279,7 +1439,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        xrPaused = false;
+    }
+
+    @Override
     protected void onPause() {
+        if (this instanceof GameXR) {
+            xrPaused = true;
+            suspendXrInput();
+        }
         if (isFinishing()) {
             // Stop any further input device notifications before we lose focus (and pointer capture)
             if (controllerHandler != null) {
@@ -1303,7 +1473,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      * out, and the usual rule holds from then on.
      */
     private boolean waitingForHeadset() {
-        if (!(this instanceof GameXR) || relaunchedFlat || isFinishing()
+        if (!(this instanceof GameXR) || relaunchedFlat || displayedFailureDialog || isFinishing()
                 || !PreferenceConfiguration.isHeadset(this)) {
             return false;
         }
@@ -1319,7 +1489,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      */
     private boolean doffMayHold() {
         if (!(this instanceof GameXR) || relaunchedFlat || isFinishing()
-                || !PreferenceConfiguration.isHeadset(this) || !(connecting || connected)) {
+                || !PreferenceConfiguration.isHeadset(this) || !(connecting || connected || recovery.active())) {
             return false;
         }
         MediaCodecDecoderRenderer renderer = decoderRenderer;
@@ -1337,19 +1507,20 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     protected void onStart() {
         super.onStart();
+        activityStarted = true;
         if (stoppedForHeadset) {
             stoppedForHeadset = false;
             headsetHoldHandler.removeCallbacks(headsetHoldOver);
             FileLog.event("activity back after the headset held the launch, carrying on");
         }
-        if (doffHold != null) {
-            doffHold.activityStarted();
-        }
+        if (doffHold != null && surfaceCreated) doffHold.activityStarted();
+        updateRecovery();
     }
 
     @Override
     protected void onStop() {
         super.onStop();
+        activityStarted = false;
 
         if (waitingForHeadset()) {
             stoppedForHeadset = true;
@@ -1460,7 +1631,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private final Runnable toggleGrab = new Runnable() {
         @Override
         public void run() {
-            setInputGrabState(!grabbedInput);
+            restoreGrab = !grabbedInput;
+            setInputGrabState(restoreGrab);
         }
     };
 
@@ -1526,7 +1698,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     case KeyEvent.KEYCODE_C:
                         if (!grabbedInput) {
                             inputCaptureProvider.enableCapture();
-                            grabbedInput = true;
+                            restoreGrab = grabbedInput = true;
                         }
                         cursorVisible = !cursorVisible;
                         if (cursorVisible) {
@@ -1606,6 +1778,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private byte getModifierState() {
         return (byte) modifierFlags;
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (recovery != null && recovery.active() && (event.getKeyCode() == KeyEvent.KEYCODE_BACK
+                || event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE)) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) finish();
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
@@ -2498,63 +2680,390 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return handleMotionEvent(view, event);
     }
 
-    @Override
-    public void stageStarting(final String stage) {
-        FileLog.event("stage: " + stage);
+    // Every callback belongs to exactly one transport. In particular, a late
+    // stage failure after cancellation cannot dismiss or stop a newer stream.
+    private final class Attempt implements NvConnectionListener {
+        final boolean retry;
 
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                if (spinner != null) {
-                    spinner.setMessage(getResources().getString(R.string.conn_starting) + " " + stage);
-                }
+        Attempt(boolean retry) {
+            this.retry = retry;
+        }
+
+        void post(Runnable action) {
+            runOnUiThread(() -> {
+                if (attempt == this && !isFinishing() && !isDestroyed()) action.run();
+            });
+        }
+
+        @Override public void stageStarting(String stage) {
+            if (!retry) post(() -> Game.this.stageStarting(stage));
+        }
+        @Override public void stageComplete(String stage) {}
+        @Override public void stageFailed(String stage, int ports, int error) {
+            if (!retry) {
+                if (attempt != this) return;
+                if (conn.resumeRefused()) post(() -> endRecovery(getIntent().getBooleanExtra(EXTRA_IDLE_ONLY, false)
+                        && !getIntent().getBooleanExtra(EXTRA_RESUME_ONLY, false)
+                        ? R.string.xrl_busy : R.string.recovery_refused));
+                else if (wired != null && route != wired.usb()) post(() -> endRecovery(R.string.usb_lost));
+                else Game.this.stageFailed(this, stage, ports, error);
+                return;
             }
-        });
-    }
-
-    @Override
-    public void stageComplete(String stage) {
-    }
-
-    private void stopConnection() {
-        if (connecting || connected) {
-            connecting = connected = false;
-            updatePipAutoEnter();
-
-            controllerHandler.stop();
-            // A Ctrl or Alt still lit on the in world keyboard is held on the
-            // host, and would stay held there
-            if (vrKeyboard != null) {
-                vrKeyboard.releaseAll();
+            post(() -> {
+                FileLog.event("resume failed at " + stage + ", error " + error);
+                if (conn.resumeRefused()) endRecovery(R.string.recovery_refused);
+                else interruptStream(conn.unreachable());
+            });
+        }
+        @Override public void connectionStarted() {
+            post(() -> streamStarted(this));
+            if (!retry && attempt == this) reportLaunch();
+        }
+        @Override public void connectionTerminated(int error) {
+            if (recoverable && StreamRecovery.transportLoss(error)) {
+                post(() -> {
+                    if (recovery.state() == StreamRecovery.State.STARTING) {
+                        // The native threads can fail just before the started callback.
+                        new Thread(() -> Game.this.connectionTerminated(this, error), "Stream error").start();
+                    } else {
+                        interruptStream(false);
+                    }
+                });
+            } else if (attempt == this) {
+                Game.this.connectionTerminated(this, error);
             }
-
-            // Update GameManager state to indicate we're no longer in game
-            UiHelper.notifyStreamEnded(this);
-
-            // Stop may take a few hundred ms to do some network I/O to tell
-            // the server we're going away and clean up. Let it run in a separate
-            // thread to keep things smooth for the UI. Inside moonlight-common,
-            // we prevent another thread from starting a connection before and
-            // during the process of stopping this one.
-            new Thread() {
-                public void run() {
-                    conn.stop();
-                }
-            }.start();
+        }
+        @Override public void connectionStatusUpdate(int status) {
+            post(() -> Game.this.connectionStatusUpdate(status));
+        }
+        @Override public void displayMessage(String text) {
+            if (!retry) post(() -> Game.this.displayMessage(text));
+        }
+        @Override public void displayTransientMessage(String text) {
+            if (!retry) post(() -> Game.this.displayTransientMessage(text));
+        }
+        @Override public void rumble(short pad, short low, short high) {
+            if (attempt == this && connected && !vrInputHeld) Game.this.rumble(pad, low, high);
+        }
+        @Override public void rumbleTriggers(short pad, short left, short right) {
+            if (attempt == this && connected && !vrInputHeld) Game.this.rumbleTriggers(pad, left, right);
+        }
+        @Override public void setHdrMode(boolean enabled, byte[] metadata) {
+            if (attempt == this) Game.this.setHdrMode(enabled, metadata);
+        }
+        @Override public void setMotionEventState(short pad, byte type, short rate) {
+            if (attempt == this) Game.this.setMotionEventState(pad, type, rate);
+        }
+        @Override public void setControllerLED(short pad, byte r, byte g, byte b) {
+            if (attempt == this) Game.this.setControllerLED(pad, r, g, b);
         }
     }
 
+    private void startStream(boolean retry) {
+        connecting = true;
+        UiHelper.notifyStreamConnecting(this);
+        decoderRenderer.setRenderTarget(streamView.getHolder());
+        audioRenderer = new AndroidAudioRenderer(this, prefConfig.enableAudioFx,
+                prefConfig.vrVirtualSurround, this::vrHeadYaw);
+        audioRenderer.setMuted(vrInputHeld);
+        if (diagnostics != null) {
+            StreamSample sample = new StreamSample();
+            decoderRenderer.measureInto(sample, false);
+            conn.measureInto(sample);
+        }
+        attempt = new Attempt(retry);
+        conn.start(audioRenderer, decoderRenderer, attempt);
+    }
+
+    private void sampleStream(boolean retry) {
+        XrRenderer xr = decoderRenderer.getXrRenderer();
+        if (diagnostics != null && xr != null) {
+            diagnostics.start(conn, xr, recovery.bitrate(), retry, vrInputHeld);
+        }
+    }
+
+    private void streamStarted(Attempt source) {
+        if (!recovery.started(SystemClock.elapsedRealtime())) return;
+        recoveryHandler.removeCallbacksAndMessages(null);
+        if (spinner != null) {
+            spinner.dismiss();
+            spinner = null;
+        }
+        if (!source.retry) {
+            com.limelight.launcher.Library.record(this, getIntent().getStringExtra(EXTRA_PC_UUID), app.getAppId());
+        }
+        if (source.retry) {
+            wakeNoticeUntil = 0;
+            hideProgress();
+        }
+        if (source.retry || route != null) {
+            String message = source.retry ? getString(R.string.recovery_success) : "";
+            if (route != null) message = (source.retry ? message + " · " : "") + route.label();
+            if (decoderRenderer.getXrRenderer() != null) showVrNotice(message, null);
+            else showFlatNotice(message, 2500);
+        }
+        FileLog.event("connection established at " + recovery.bitrate() + " kbps");
+        connecting = false;
+        sampleStream(source.retry);
+        localStream = conn.localStream();
+        conn.enableInput(!vrInputHeld);
+        connected = true;
+        if (!vrInputHeld) {
+            controllerHandler.streamStarted(conn);
+            if (source.retry) controllerHandler.enableSensors();
+        }
+        updatePipAutoEnter();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        UiHelper.notifyStreamConnected(this);
+        hideSystemUi(1000);
+        // Let the window regain focus before capturing the pointer.
+        recoveryHandler.postDelayed(() -> {
+            if (attempt == source && connected && restoreGrab && !vrInputHeld && !isFinishing()) {
+                setInputGrabState(true);
+            }
+        }, 500);
+    }
+
+    private void onCableChanged() {
+        if (route == null || !route.usb || route == wired.usb() || isFinishing()
+                || displayedFailureDialog || recovery == null) return;
+        if (recovery.state() == StreamRecovery.State.STARTING
+                || (recovery.state() == StreamRecovery.State.LIVE && !recoverable)) {
+            endRecovery(R.string.usb_lost);
+        } else if (recovery.state() == StreamRecovery.State.LIVE
+                || recovery.state() == StreamRecovery.State.TRYING) {
+            interruptStream(false);
+        }
+    }
+
+    private void interruptStream(boolean unreachable) {
+        if (!recoverable || displayedFailureDialog || isFinishing() || relaunchedFlat) return;
+        if (!recovery.interrupted(SystemClock.elapsedRealtime())) return;
+        if (diagnostics != null) diagnostics.pause(false);
+        recoveryHandler.removeCallbacksAndMessages(null);
+        if (retainedXr == null) {
+            retainedXr = decoderRenderer.getXrRenderer();
+            if (retainedXr != null) decoderRenderer.retainXrRenderer(retainedXr);
+        }
+        if (connected) {
+            // Keep the user's choice across another loss during the 500 ms capture delay.
+            setInputGrabState(false);
+            vrKeyboard.releaseAll();
+            controllerHandler.disableSensors();
+            for (TouchContext touch : touchContextMap) touch.cancelTouch();
+            modifierFlags = lastButtonState = 0;
+            lastVrPointerX = lastVrPointerY = -1;
+            requestedNotificationOverlayVisibility = View.GONE;
+            notificationOverlayView.setVisibility(View.GONE);
+        }
+        stopAttempt();
+        updatePipAutoEnter();
+        if (unreachable && recovery.requestWake(prefConfig.wakeOnReconnect, localStream,
+                getIntent().getStringExtra(EXTRA_PC_MAC))) wakeHost();
+        updateRecovery();
+    }
+
+    private void wakeHost() {
+        ComputerDetails host = new ComputerDetails();
+        host.macAddress = getIntent().getStringExtra(EXTRA_PC_MAC);
+        host.localAddress = new ComputerDetails.AddressTuple(getIntent().getStringExtra(EXTRA_HOST),
+                getIntent().getIntExtra(EXTRA_PORT, NvHTTP.DEFAULT_HTTP_PORT));
+        new Thread(() -> {
+            boolean sent;
+            try {
+                WakeOnLanSender.sendWolPacket(host);
+                sent = true;
+            } catch (IOException | IllegalArgumentException e) {
+                sent = false;
+            }
+            int notice = sent ? R.string.wol_waking_pc : R.string.wol_fail;
+            runOnUiThread(() -> {
+                if (recovery.active() && !isFinishing()) {
+                    wakeNotice = notice;
+                    wakeNoticeUntil = SystemClock.elapsedRealtime() + 2000;
+                    updateRecovery();
+                }
+            });
+        }, "Wake streaming PC").start();
+    }
+
+    private void updateRecovery() {
+        recoveryHandler.removeCallbacks(countdown);
+        if (recovery == null || !recovery.active() || isFinishing() || !activityStarted || doffHold.holding()
+                || stoppedForHeadset || (!surfaceCreated && retainedXr == null)) return;
+        long now = SystemClock.elapsedRealtime();
+        if (recovery.state() == StreamRecovery.State.EXHAUSTED || (tearingDown && now >= teardownDeadline)) {
+            endRecovery(R.string.recovery_exhausted);
+            return;
+        }
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (!tearingDown && recovery.begin(now)) {
+            FileLog.event("resuming stream, attempt " + recovery.attempts());
+            if (wired != null) {
+                route = wired.retry();
+                if (route == null) {
+                    // Consume the same bounded retry budget without opening a
+                    // socket on Android's default route or acquiring the bridge.
+                    recovery.interrupted(now);
+                    updateRecovery();
+                    return;
+                }
+                setStreamingWifi(!route.usb);
+            }
+            conn = conn.newResume(getIntent().getStringExtra(EXTRA_PC_UUID), recovery.bitrate(), route);
+            decoderRenderer = createDecoder();
+            if (retainedXr != null) decoderRenderer.retainXrRenderer(retainedXr);
+            initTouchContexts();
+            startStream(true);
+            recoveryHandler.postDelayed(() -> interruptStream(false), StreamRecovery.ATTEMPT_MS);
+        }
+        boolean waiting = recovery.state() == StreamRecovery.State.WAITING;
+        long seconds = (recovery.remaining(now) + 999) / 1000;
+        String title = getString(R.string.recovery_progress,
+                recovery.attempts() + (waiting ? 1 : 0), StreamRecovery.LIMIT);
+        if (wired != null) {
+            String link = !waiting && route != null ? route.label()
+                    : wired.usb() != null ? wired.usb().label() : getString(R.string.usb_lost);
+            title = link + " · " + title;
+        }
+        if (waiting && now < wakeNoticeUntil) title = getString(wakeNotice);
+        if (waiting && seconds > 0) title += " · " + seconds + " s";
+        if (recovery.reduced()) title += " · " + rateLabel(recovery.bitrate());
+        showProgress(title);
+        // Once due, teardown completion will wake us. Do not poll the bridge.
+        if (waiting && seconds > 0) {
+            recoveryHandler.postDelayed(countdown, Math.min(1000, recovery.remaining(now)));
+        } else if (tearingDown) {
+            recoveryHandler.postDelayed(countdown, teardownDeadline - now);
+        }
+    }
+
+    private String rateLabel(int kbps) {
+        return String.format(Locale.getDefault(), "%.1f %s", kbps / 1000.0,
+                getString(R.string.suffix_seekbar_bitrate_mbps));
+    }
+
+    private void showProgress(String title) {
+        String lower = recovery.canReduce() ? rateLabel(recovery.lowerBitrate()) : null;
+        if (retainedXr != null) {
+            String controls = getString(R.string.recovery_cancel_vr);
+            if (lower != null) controls += " · " + getString(R.string.recovery_lower_vr, lower);
+            retainedXr.showRecovery(title, controls);
+            return;
+        }
+        if (progressDialog == null) {
+            progressDialog = new AlertDialog.Builder(this)
+                    .setTitle(appName == null || "app".equals(appName) ? pcName : appName).setMessage(title)
+                    .setNegativeButton(R.string.applist_menu_cancel, (dialog, which) -> finish())
+                    .setPositiveButton(R.string.title_seekbar_bitrate, null)
+                    .setOnCancelListener(dialog -> finish()).show();
+            progressDialog.setCanceledOnTouchOutside(false);
+            progressDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(
+                    view -> onRecoveryAction(false));
+        }
+        progressDialog.setMessage(title);
+        if (lower != null) progressDialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setText(getString(R.string.recovery_lower, lower));
+        progressDialog.getButton(AlertDialog.BUTTON_POSITIVE).setVisibility(lower == null ? View.GONE : View.VISIBLE);
+    }
+
     @Override
-    public void stageFailed(final String stage, final int portFlags, final int errorCode) {
+    public void onRecoveryAction(boolean cancel) {
+        runOnUiThread(() -> {
+            if (!recovery.active() || isFinishing() || doffHold.holding()) return;
+            if (cancel) finish();
+            else if (recovery.reduce()) updateRecovery();
+        });
+    }
+
+    private void hideProgress() {
+        if (progressDialog != null) {
+            progressDialog.dismiss();
+            progressDialog = null;
+        }
+        if (retainedXr != null) retainedXr.showRecovery(null, null);
+    }
+
+    private void endRecovery(int message) {
+        FileLog.event("resume stopped after " + recovery.attempts() + " retries");
+        if (spinner != null) {
+            spinner.dismiss();
+            spinner = null;
+        }
+        displayedFailureDialog = true;
+        stopConnection();
+        showStreamError(getString(R.string.conn_terminated_title), getString(message));
+    }
+
+    // Keep the decoder surface alive until the old codec has actually released
+    // it. No retry can start while the previous bridge is winding down.
+    private void stopAttempt() {
+        if (attempt == null) return;
+        attempt = null;
+        synchronized (xrInputLock) {
+            if (connected && this instanceof GameXR) suspendXrInput();
+            connected = connecting = false;
+        }
+        NvConnection previous = conn;
+        previous.cancelStart();
+        tearingDown = true;
+        teardownDeadline = SystemClock.elapsedRealtime() + StreamRecovery.ATTEMPT_MS;
+        new Thread(() -> {
+            previous.stop();
+            runOnUiThread(() -> {
+                tearingDown = false;
+                releaseSessionIfDone();
+                updateRecovery();
+            });
+        }, "Stream teardown").start();
+    }
+
+    private void releaseSessionIfDone() {
+        if (retainedXr == null || tearingDown || recovery.state() != StreamRecovery.State.CLOSED) return;
+        XrRenderer session = retainedXr;
+        retainedXr = null;
+        new Thread(() -> {
+            session.prepareForStop();
+            session.cleanup();
+        }, "XR teardown").start();
+    }
+
+    private void stopConnection() {
+        if (recovery == null || recovery.state() == StreamRecovery.State.CLOSED) return;
+        recovery.close();
+        if (wired != null) wired.unwatch(cableChanged);
+        if (diagnostics != null) diagnostics.finish();
+        setStreamingWifi(false);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        recoveryHandler.removeCallbacksAndMessages(null);
+        hideProgress();
+        if (retainedXr != null) retainedXr.requestStop();
+        if (doffHold != null) doffHold.cancel();
+        if (controllerHandler != null) controllerHandler.stop();
+        if (vrKeyboard != null) vrKeyboard.releaseAll();
+        stopAttempt();
+        releaseSessionIfDone();
+        updatePipAutoEnter();
+        UiHelper.notifyStreamEnded(this);
+    }
+
+    private void stageStarting(String stage) {
+        FileLog.event("stage: " + stage);
+        if (spinner != null) spinner.setMessage(getString(R.string.conn_starting) + " " + stage);
+    }
+
+    private void stageFailed(Attempt source, final String stage, final int portFlags, final int errorCode) {
         FileLog.event("stage failed: " + stage + ", error " + errorCode);
 
         // Perform a connection test if the failure could be due to a blocked port
         // This does network I/O, so don't do it on the main thread.
-        final int portTestResult = MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER, 443, portFlags);
+        final int portTestResult = wired != null ? MoonBridge.ML_TEST_RESULT_INCONCLUSIVE
+                : MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER, 443, portFlags);
 
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (attempt != source || isFinishing() || isDestroyed()) return;
                 if (spinner != null) {
                     spinner.dismiss();
                     spinner = null;
@@ -2580,25 +3089,45 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         dialogText += "\n\n" + getResources().getString(R.string.nettest_text_blocked);
                     }
 
-                    Dialog.displayDialog(Game.this, getResources().getString(R.string.conn_error_title), dialogText, true);
+                    showStreamError(getString(R.string.conn_error_title), dialogText);
                 }
             }
         });
     }
 
-    @Override
-    public void connectionTerminated(final int errorCode) {
+    private void showStreamError(String title, String message) {
+        if (isFinishing() || isDestroyed()) return;
+        if (this instanceof GameXR && !relaunchedFlat) {
+            // A failed stream may never reach the first OpenXR frame. Show
+            // the error on the launcher that finish() brings back instead.
+            if (returnToPcView && !pcViewStarted) {
+                PcView.pendingStreamError = message;
+            } else {
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            }
+            stopConnection();
+            finish();
+        } else {
+            Dialog.displayDialog(this, title, message, true);
+        }
+    }
+
+    private void connectionTerminated(Attempt source, final int errorCode) {
         FileLog.event("connection terminated: " + errorCode
                 + (errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION ? " (graceful)" : ""));
 
         // Perform a connection test if the failure could be due to a blocked port
         // This does network I/O, so don't do it on the main thread.
         final int portFlags = MoonBridge.getPortFlagsFromTerminationErrorCode(errorCode);
-        final int portTestResult = MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER,443, portFlags);
+        final int portTestResult = wired != null ? MoonBridge.ML_TEST_RESULT_INCONCLUSIVE
+                : MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER,443, portFlags);
 
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (attempt != source || isFinishing() || isDestroyed()) return;
+                recoveryHandler.removeCallbacksAndMessages(null);
+                hideProgress();
                 // Let the display go to sleep now
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
@@ -2677,13 +3206,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                             new Handler().postDelayed(new Runnable() {
                                 @Override
                                 public void run() {
+                                    if (isFinishing() || isDestroyed()) return;
                                     stopConnection();
-                                    Dialog.displayDialog(Game.this, title, dialogMessage, true);
+                                    finish();
                                 }
                             }, VR_NOTICE_MS);
                         }
                         else {
-                            Dialog.displayDialog(Game.this, title, dialogMessage, true);
+                            showStreamError(title, dialogMessage);
                         }
                     }
                     else {
@@ -2694,8 +3224,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         });
     }
 
-    @Override
-    public void connectionStatusUpdate(final int connectionStatus) {
+    private void connectionStatusUpdate(final int connectionStatus) {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -2704,13 +3233,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
 
                 if (connectionStatus == MoonBridge.CONN_STATUS_POOR) {
-                    if (prefConfig.bitrate > 5000) {
+                    if (recovery.bitrate() > 5000) {
                         notificationOverlayView.setText(getResources().getString(R.string.slow_connection_msg));
                     }
                     else {
                         notificationOverlayView.setText(getResources().getString(R.string.poor_connection_msg));
                     }
 
+                    if (requestedNotificationOverlayVisibility != View.VISIBLE && vrSessionUp()
+                            && !displayedFailureDialog) {
+                        showVrNotice(notificationOverlayView.getText().toString(), null);
+                    }
                     requestedNotificationOverlayVisibility = View.VISIBLE;
                 }
                 else if (connectionStatus == MoonBridge.CONN_STATUS_OKAY) {
@@ -2724,45 +3257,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         });
     }
 
-    @Override
-    public void connectionStarted() {
-        FileLog.event("connection established");
-
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                if (spinner != null) {
-                    spinner.dismiss();
-                    spinner = null;
-                }
-
-                connected = true;
-                connecting = false;
-                updatePipAutoEnter();
-
-                // Hide the mouse cursor now after a short delay.
-                // Doing it before dismissing the spinner seems to be undone
-                // when the spinner gets displayed. On Android Q, even now
-                // is too early to capture. We will delay a second to allow
-                // the spinner to dismiss before capturing.
-                Handler h = new Handler();
-                h.postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
-                        setInputGrabState(true);
-                    }
-                }, 500);
-
-                // Keep the display on
-                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-
-                // Update GameManager state to indicate we're in game
-                UiHelper.notifyStreamConnected(Game.this);
-
-                hideSystemUi(1000);
-            }
-        });
-
+    private void reportLaunch() {
         // Report this shortcut being used (off the main thread to prevent ANRs)
         ComputerDetails computer = new ComputerDetails();
         computer.name = pcName;
@@ -2775,55 +3270,43 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
-    @Override
-    public void displayMessage(final String message) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
+    private void displayMessage(final String message) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || displayedFailureDialog) return;
+            if (vrSessionUp()) {
+                showVrNotice(message, null);
+            } else {
                 Toast.makeText(Game.this, message, Toast.LENGTH_LONG).show();
             }
         });
     }
 
-    @Override
-    public void displayTransientMessage(final String message) {
-        if (!prefConfig.disableWarnings) {
-            runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    Toast.makeText(Game.this, message, Toast.LENGTH_LONG).show();
-                }
-            });
-        }
+    private void displayTransientMessage(final String message) {
+        if (!prefConfig.disableWarnings) displayMessage(message);
     }
 
-    @Override
-    public void rumble(short controllerNumber, short lowFreqMotor, short highFreqMotor) {
+    private void rumble(short controllerNumber, short lowFreqMotor, short highFreqMotor) {
         LimeLog.info(String.format((Locale)null, "Rumble on gamepad %d: %04x %04x", controllerNumber, lowFreqMotor, highFreqMotor));
 
         controllerHandler.handleRumble(controllerNumber, lowFreqMotor, highFreqMotor);
     }
 
-    @Override
-    public void rumbleTriggers(short controllerNumber, short leftTrigger, short rightTrigger) {
+    private void rumbleTriggers(short controllerNumber, short leftTrigger, short rightTrigger) {
         LimeLog.info(String.format((Locale)null, "Rumble on gamepad triggers %d: %04x %04x", controllerNumber, leftTrigger, rightTrigger));
 
         controllerHandler.handleRumbleTriggers(controllerNumber, leftTrigger, rightTrigger);
     }
 
-    @Override
-    public void setHdrMode(boolean enabled, byte[] hdrMetadata) {
+    private void setHdrMode(boolean enabled, byte[] hdrMetadata) {
         LimeLog.info("Display HDR mode: " + (enabled ? "enabled" : "disabled"));
         decoderRenderer.setHdrMode(enabled, hdrMetadata);
     }
 
-    @Override
-    public void setMotionEventState(short controllerNumber, byte motionType, short reportRateHz) {
+    private void setMotionEventState(short controllerNumber, byte motionType, short reportRateHz) {
         controllerHandler.handleSetMotionEventState(controllerNumber, motionType, reportRateHz);
     }
 
-    @Override
-    public void setControllerLED(short controllerNumber, byte r, byte g, byte b) {
+    private void setControllerLED(short controllerNumber, byte r, byte g, byte b) {
         controllerHandler.handleSetControllerLED(controllerNumber, r, g, b);
     }
 
@@ -2836,13 +3319,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (!attemptedConnection) {
             attemptedConnection = true;
 
-            // Update GameManager state to indicate we're "loading" while connecting
-            UiHelper.notifyStreamConnecting(Game.this);
-
-            decoderRenderer.setRenderTarget(holder);
-            audioRenderer = new AndroidAudioRenderer(Game.this, prefConfig.enableAudioFx,
-                    prefConfig.vrVirtualSurround, this::vrHeadYaw);
-            conn.start(audioRenderer, decoderRenderer, Game.this);
+            if (!isFinishing() && recovery.state() == StreamRecovery.State.STARTING) startStream(false);
         }
     }
 
@@ -2851,9 +3328,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         float desiredFrameRate;
 
         surfaceCreated = true;
-        // The window back counts as the activity back for a held stream
+        // The runtime can restore the window and activity in either order.
         if (doffHold != null) {
-            doffHold.activityStarted();
+            if (activityStarted) doffHold.activityStarted();
+            updateRecovery();
         }
 
         // Android will pick the lowest matching refresh rate for a given frame rate value, so we want
@@ -2897,6 +3375,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             throw new IllegalStateException("Surface destroyed before creation!");
         }
 
+        surfaceCreated = false;
         if (attemptedConnection) {
             // The stream goes into the VR session rather than this surface,
             // so losing it while the headset holds the launch costs nothing
@@ -2912,9 +3391,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // Let the decoder know immediately that the surface is gone
             decoderRenderer.prepareForStop();
 
-            if (connected) {
-                stopConnection();
-            }
+            stopConnection();
         }
     }
 
@@ -3057,6 +3534,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return;
         }
 
+        // Android can release the host mouse before another XR frame.
+        // A stale frame must not release the same button a second time.
+        int mask = 1 << button;
+        if (((xrMouseButtons & mask) != 0) == down) return;
+        xrMouseButtons ^= mask;
         byte code;
         switch (button) {
             case 1:
@@ -3140,6 +3622,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     @Override
+    public void onVrGamepadInterrupted() {
+        // Drop reports still queued on the main thread. A normal quick
+        // tap does not interrupt the pad, so both edges are delivered.
+        padEpoch++;
+    }
+
+    @Override
     public void onVrGamepadState(final int buttons, final int leftTrigger, final int rightTrigger,
                                  final int leftX, final int leftY, final int rightX,
                                  final int rightY) {
@@ -3147,8 +3636,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (handler == null) {
             return;
         }
-        runOnUiThread(() -> handler.reportXrPad(buttons, (byte)leftTrigger, (byte)rightTrigger,
-                (short)leftX, (short)leftY, (short)rightX, (short)rightY));
+        long generation = vrInputGeneration();
+        long epoch = padEpoch;
+        runOnUiThread(() -> {
+            if (epoch == padEpoch && generation != 0 && generation == vrInputGeneration()) {
+                handler.reportXrPad(buttons, (byte)leftTrigger, (byte)rightTrigger,
+                        (short)leftX, (short)leftY, (short)rightX, (short)rightY);
+            }
+        });
     }
 
     /**
@@ -3161,20 +3656,25 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      */
     @Override
     public void onVrKey(int code, int modifiers) {
-        if (!connected || vrInputHeld) {
-            return;
+        synchronized (vrKeyboard) {
+            if (connected && !vrInputHeld) vrKeyboard.type(code, modifiers);
         }
-        vrKeyboard.type(code, modifiers);
+    }
+
+    @Override
+    public void onVrBinding(int key, boolean down) {
+        synchronized (vrKeyboard) {
+            if (connected && (!down || !vrInputHeld)) vrKeyboard.binding(key, down);
+        }
     }
 
     // Ctrl, Alt and Win go down on the host as they light on the keyboard and
     // come up as they go out
     @Override
     public void onVrModifiers(int modifiers) {
-        if (!connected) {
-            return;
+        synchronized (vrKeyboard) {
+            if (connected) vrKeyboard.hold(vrInputHeld ? 0 : modifiers);
         }
-        vrKeyboard.hold(modifiers);
     }
 
     /**
@@ -3249,7 +3749,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     /**
      * The session went to stopping or idle after its first focus, which a
      * removed headset does where the activity is not stopped for it as well.
-     * Held like a stop, and with the setting off left as it always was.
+     * Treat it like an activity stop, including the user's opt-out.
      */
     @Override
     public void onVrSessionAway() {
@@ -3257,7 +3757,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             @Override
             public void run() {
                 if (doffHold != null && doffMayHold()) {
-                    doffHold.sessionAway();
+                    if (prefConfig.vrDoffGrace) doffHold.sessionAway();
+                    else {
+                        finish();
+                    }
                 }
             }
         });

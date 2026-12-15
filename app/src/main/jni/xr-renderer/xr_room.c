@@ -839,7 +839,7 @@ static void drawRoomEyes(XrCtx* ctx) {
     // The unit the parts bind their own atlas to as they draw
     glActiveTexture(GL_TEXTURE1);
     for (int eye = 0; eye < ROOM_EYES; eye++) {
-        glViewport(eye * ctx->roomEyeWidth, 0, ctx->roomEyeWidth, ctx->roomEyeHeight);
+        glViewport(eye * ctx->roomEyeWidth, 0, ctx->roomDrawWidth, ctx->roomDrawHeight);
 
         float proj[16];
         float view[16];
@@ -928,6 +928,9 @@ void renderRoom(XrCtx* ctx) {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glEnable(GL_DEPTH_TEST);
 
+    // Retain the allocation. Submit only the rectangle actually drawn.
+    ctx->roomDrawWidth = ctx->reducedQuality ? 3 * ctx->roomEyeWidth / 4 : ctx->roomEyeWidth;
+    ctx->roomDrawHeight = ctx->reducedQuality ? 3 * ctx->roomEyeHeight / 4 : ctx->roomEyeHeight;
     // Nothing until the room's model and atlas have both landed: the clear
     // above is the whole pass until they do
     if (ctx->roomIndexCount > 0) {

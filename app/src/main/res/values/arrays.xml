@@ -111,6 +111,17 @@
         <item>tr</item>
     </string-array>
 
+    <string-array name="stream_input_names">
+        <item>@string/vr_toast_pointer_mode</item>
+        <item>@string/vr_toast_gamepad_mode</item>
+        <item>@string/motion_mode</item>
+    </string-array>
+    <string-array name="stream_input_values" translatable="false">
+        <item>pointer</item>
+        <item>gamepad</item>
+        <item>motion</item>
+    </string-array>
+
     <string-array name="video_format_names">
         <item>@string/videoformat_auto</item>
         <item>@string/videoformat_av1always</item>
@@ -149,8 +160,12 @@
     </string-array>
 
     <string-array name="vr_depth_source_names">
+        <item>@string/vr_depth_source_edgepad</item>
         <item>@string/vr_depth_source_zipdepth</item>
         <item>@string/vr_depth_source_model</item>
+        <item>@string/vr_half_sbs</item>
+        <item>@string/vr_full_sbs</item>
+        <item>@string/vr_top_bottom</item>
         <item>@string/vr_depth_source_off</item>
         <item>@string/vr_depth_source_flat</item>
         <item>@string/vr_depth_source_ramp</item>
@@ -159,8 +174,12 @@
         <item>@string/vr_depth_source_shifttest</item>
     </string-array>
     <string-array name="vr_depth_source_values" translatable="false">
+        <item>edgepad</item>
         <item>zipdepth</item>
         <item>model</item>
+        <item>half_sbs</item>
+        <item>full_sbs</item>
+        <item>top_bottom</item>
         <item>off</item>
         <item>flat</item>
         <item>ramp</item>

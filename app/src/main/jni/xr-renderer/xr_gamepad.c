@@ -3,6 +3,18 @@
 
 #include "xr_gamepad.h"
 
+int secondaryButtons(const PadHand* hand, int previous) {
+    int buttons = !!hand->lower | (!!hand->upper << 1) | (!!hand->stickClick << 3);
+    float axes[] = { hand->trigger, hand->stickY, -hand->stickY, -hand->stickX, hand->stickX };
+    const int bits[] = { 4, 16, 32, 64, 128 };
+    for (int i = 0; i < 5; i++) {
+        if (axes[i] >= ((previous & bits[i]) ? 0.35f : 0.60f)) {
+            buttons |= bits[i];
+        }
+    }
+    return buttons;
+}
+
 int padGripDown(float value, int was) {
     return was ? value > PAD_GRIP_OFF : value >= PAD_GRIP_ON;
 }
@@ -212,6 +224,11 @@ static float partValue(const PadHand* left, const PadHand* right, int i) {
 }
 
 int padChordStep(PadChord* c, const PadHand* left, const PadHand* right, int64_t nowNs) {
+    return padChordThresholds(c, left, right, nowNs, PAD_TRIGGER_DEADZONE, PAD_TRIGGER_DEADZONE);
+}
+
+int padChordThresholds(PadChord* c, const PadHand* left, const PadHand* right, int64_t nowNs,
+                       float lt, float rt) {
     float value[PAD_PART_COUNT];
     int stirred = 0;
     int pressed = 0;
@@ -224,7 +241,7 @@ int padChordStep(PadChord* c, const PadHand* left, const PadHand* right, int64_t
             pressed |= bit;
         }
         // A trigger reaches the host well before it counts as pressed
-        if (down || (i >= 2 && i < 4 && value[i] > PAD_TRIGGER_DEADZONE)) {
+        if (down || (i >= 2 && i < 4 && value[i] > (i == 2 ? lt : rt))) {
             stirred |= bit;
         }
     }
@@ -364,4 +381,38 @@ void padRumbleStep(PadRumble* r, const int live[2], int64_t nowNs, int action[2]
         }
     }
     r->fresh = 0;
+}
+
+// Menu is a layer while held. Decide Start on release so a D-pad chord
+// never pauses the game. Suppress the remaining controls until neutral.
+void padMenuStep(PadMenu* state, const PadHand* left, int allowed, int64_t now, PadState* pad) {
+    pad->buttons &= ~PAD_START;
+    if (!left->lower) state->blocked &= ~PAD_X;
+    if (!left->upper) state->blocked &= ~PAD_Y;
+    if (fabsf(left->stickX) < 0.25f && fabsf(left->stickY) < 0.25f)
+        state->blocked &= ~PAD_LS_CLICK;
+    if (left->menu) {
+        state->menu = 1;
+        if (!allowed) state->used = 1;
+        int extra = 0;
+        if (allowed) {
+            if (left->lower) extra |= PAD_BACK;
+            if (left->upper) extra |= PAD_GUIDE;
+            if (left->stickY > 0.5f) extra |= PAD_UP;
+            if (left->stickY < -0.5f) extra |= PAD_DOWN;
+            if (left->stickX > 0.5f) extra |= PAD_RIGHT;
+            if (left->stickX < -0.5f) extra |= PAD_LEFT;
+        }
+        if (extra) state->used = 1;
+        pad->buttons |= extra;
+        if (left->lower) state->blocked |= PAD_X;
+        if (left->upper) state->blocked |= PAD_Y;
+        state->blocked |= PAD_LS_CLICK;
+    } else if (state->menu) {
+        if (!state->used && allowed) state->startUntil = now + 60000000LL;
+        state->menu = state->used = 0;
+    }
+    if (now < state->startUntil) pad->buttons |= PAD_START;
+    pad->buttons &= ~state->blocked;
+    if (state->blocked & PAD_LS_CLICK) pad->leftX = pad->leftY = 0;
 }

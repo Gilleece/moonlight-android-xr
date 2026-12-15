@@ -477,7 +477,8 @@ int initXrInput(XrCtx* ctx) {
     return 1;
 }
 
-static float actionFloat(XrCtx* ctx, XrAction action, int hand) {
+static float readFloat(XrCtx* ctx, XrAction action, int hand, int* active) {
+    if (active) *active = 0;
     if (action == XR_NULL_HANDLE) {
         return 0.0f;
     }
@@ -489,10 +490,16 @@ static float actionFloat(XrCtx* ctx, XrAction action, int hand) {
     if (XR_FAILED(xrGetActionStateFloat(ctx->session, &get, &state)) || !state.isActive) {
         return 0.0f;
     }
+    if (active) *active = isfinite(state.currentState) && state.currentState >= 0 && state.currentState <= 1;
     return state.currentState;
 }
 
-static int actionBool(XrCtx* ctx, XrAction action, int hand) {
+static float actionFloat(XrCtx* ctx, XrAction action, int hand) {
+    return readFloat(ctx, action, hand, NULL);
+}
+
+static int readBool(XrCtx* ctx, XrAction action, int hand, int* active) {
+    if (active) *active = 0;
     if (action == XR_NULL_HANDLE) {
         return 0;
     }
@@ -504,10 +511,16 @@ static int actionBool(XrCtx* ctx, XrAction action, int hand) {
     if (XR_FAILED(xrGetActionStateBoolean(ctx->session, &get, &state)) || !state.isActive) {
         return 0;
     }
+    if (active) *active = 1;
     return state.currentState != 0;
 }
 
-static XrVector2f actionVec2(XrCtx* ctx, XrAction action, int hand) {
+static int actionBool(XrCtx* ctx, XrAction action, int hand) {
+    return readBool(ctx, action, hand, NULL);
+}
+
+static XrVector2f readVec2(XrCtx* ctx, XrAction action, int hand, int* active) {
+    if (active) *active = 0;
     XrVector2f zero = { 0.0f, 0.0f };
     if (action == XR_NULL_HANDLE) {
         return zero;
@@ -520,7 +533,14 @@ static XrVector2f actionVec2(XrCtx* ctx, XrAction action, int hand) {
     if (XR_FAILED(xrGetActionStateVector2f(ctx->session, &get, &state)) || !state.isActive) {
         return zero;
     }
-    return state.currentState;
+    XrVector2f v = state.currentState;
+    if (!(fabsf(v.x) <= 1 && fabsf(v.y) <= 1)) return zero;
+    if (active) *active = 1;
+    return v;
+}
+
+static XrVector2f actionVec2(XrCtx* ctx, XrAction action, int hand) {
+    return readVec2(ctx, action, hand, NULL);
 }
 
 // Whether the runtime is actually driving a pose action on this hand. A
@@ -662,9 +682,11 @@ static int intoFrame(const FrameXform* x, XrPosef* p) {
 // gives one beside them
 static void readJoints(XrCtx* ctx, int hand, const FrameXform* xform, const XrPosef* head,
                        int headValid) {
+    ctx->deck.wristValid[hand] = ctx->deck.pinchValid[hand] = 0;
     ctx->tipsValid[hand] = 0;
     ctx->aimPinch[hand] = 0;
     if (!ctx->jointTracking || ctx->handTrackers[hand] == XR_NULL_HANDLE) {
+        ctx->palmSince[hand] = 0;
         ctx->pinchPointValid[hand] = 0;
         ctx->handRayValid[hand] = 0;
         return;
@@ -695,9 +717,41 @@ static void readJoints(XrCtx* ctx, int hand, const FrameXform* xform, const XrPo
         located = intoFrame(xform, &joints[j].pose);
     }
     if (!located) {
+        ctx->palmSince[hand] = 0;
         ctx->pinchPointValid[hand] = 0;
         ctx->handRayValid[hand] = 0;
         return;
+    }
+
+    if (ctx->deck.open || ctx->deck.blocked) {
+        const XrHandJointLocationEXT* wrist = &joints[XR_HAND_JOINT_WRIST_EXT];
+        unsigned flags = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
+        ctx->deck.wristValid[hand] = (wrist->locationFlags & flags) == flags;
+        ctx->deck.wrist[hand] = wrist->pose.position;
+        unsigned tips = joints[XR_HAND_JOINT_THUMB_TIP_EXT].locationFlags &
+                joints[XR_HAND_JOINT_INDEX_TIP_EXT].locationFlags;
+        ctx->deck.pinchValid[hand] = (tips & flags) == flags &&
+                (!ctx->handAim || (aim.status & XR_HAND_TRACKING_AIM_VALID_BIT_FB));
+    }
+
+    if (headValid && ctx->wristEnabled && !ctx->handsLocked) {
+        const XrHandJointLocationEXT* wrist = &joints[XR_HAND_JOINT_WRIST_EXT];
+        const XrHandJointLocationEXT* knuckle = &joints[XR_HAND_JOINT_INDEX_PROXIMAL_EXT];
+        const XrHandJointLocationEXT* little = &joints[XR_HAND_JOINT_LITTLE_PROXIMAL_EXT];
+        XrPosef badge;
+        if ((wrist->locationFlags & knuckle->locationFlags & little->locationFlags
+                & XR_SPACE_LOCATION_POSITION_VALID_BIT)
+                && wristFacing(*head, wrist->pose.position, knuckle->pose.position,
+                               little->pose.position, hand == HAND_RIGHT, &badge)) {
+            int64_t now = ctx->lastInputNs;
+            if (!ctx->palmSince[hand]) ctx->palmSince[hand] = now;
+            if (now - ctx->palmSince[hand] >= 220000000LL) {
+                ctx->wristVisible = 1;
+                ctx->wristPose = badge;
+            }
+        } else {
+            ctx->palmSince[hand] = 0;
+        }
     }
 
     if (headValid) {
@@ -772,7 +826,13 @@ void recentreScreen(XrCtx* ctx) {
     int inRoom = ctx->roomHoldingScreen;
     XrPosef* pose = inRoom ? &ctx->savedScreenPose : &ctx->screenPose;
     XrPosef was = *pose;
-    *pose = poseRecentred(was);
+    if (ctx->desktop.slot) {
+        desktopSync(ctx);
+        desktopRecentre(activeLayout(ctx), ctx->desktop.slot);
+        desktopShowSelected(ctx);
+    } else {
+        *pose = poseRecentred(was);
+    }
     if (inRoom) {
         // Written when the room hands it back, since what is saved from a
         // room's frames is the wall's placement rather than the user's
@@ -781,6 +841,14 @@ void recentreScreen(XrCtx* ctx) {
     else {
         ctx->poseDirty = 1;
     }
+    ctx->panelDrag = 0;
+    ctx->gazeRestNs = 0;
+    ctx->filterU.valid = ctx->filterV.valid = 0;
+    memset(ctx->anchoredUntil, 0, sizeof(ctx->anchoredUntil));
+    if (ctx->cogOpen) ctx->cogPose = cogPanelPose(ctx, &ctx->cogW, &ctx->cogH);
+    if (ctx->kbOpen) ctx->kbPose = kbPanelPose(ctx, &ctx->kbW, &ctx->kbH);
+    if (ctx->reportOpen) ctx->reportPose = reportSheetPose(ctx, &ctx->reportW, &ctx->reportH);
+    if (ctx->exitConfirmOpen) ctx->exitPose = exitPromptPose(ctx, &ctx->exitW, &ctx->exitH);
     Vec3 back = { 0.0f, 0.0f, 1.0f };
     Vec3 fwd = quatRotate(was.orientation, back);
     XrVector3f p = pose->position;
@@ -801,6 +869,10 @@ static void writeInputPose(XrCtx* ctx, float* out) {
         return;
     }
     ctx->poseDirty = 0;
+    if (ctx->desktop.slot) {
+        ctx->desktop.dirty = 1;
+        return;
+    }
     out[IN_POSE_DIRTY] = 1.0f;
     out[IN_POSE + 0] = ctx->screenPose.position.x;
     out[IN_POSE + 1] = ctx->screenPose.position.y;
@@ -1097,7 +1169,7 @@ static void applyGrab(XrCtx* ctx, XrPosef* aims, const int* valid, const float* 
         }
         // Hung now rather than at the end of the frame, so the ray and the
         // bracket it ends on move with the picture
-        applyRoomPlacement(ctx, roomStyle, (float)ctx->videoHeight / (float)ctx->videoWidth, 0);
+        applyRoomPlacement(ctx, roomStyle, videoAspect(ctx), 0);
         return;
     }
 
@@ -1230,6 +1302,7 @@ typedef struct {
     int headValid;
     XrPosef aimPoses[SRC_COUNT];
     int aimValid[SRC_COUNT];
+    int region[SRC_COUNT];
     float hitU[SRC_COUNT];
     float hitV[SRC_COUNT];
     int hovers[SRC_COUNT];
@@ -1241,6 +1314,7 @@ typedef struct {
     // A hand that only pinches while the eyes point: aimed, but hovering
     // nothing, so it neither claims a press the eyes aimed nor draws a ray
     int pinchOnly[HAND_COUNT];
+    int deckValid[HAND_COUNT];
     // Each hand's grip and thumbstick this frame
     float grab[HAND_COUNT];
     XrVector2f stick[HAND_COUNT];
@@ -1269,10 +1343,10 @@ static int handInUse(XrCtx* ctx, int h) {
     return controllerInUse(ctx->profileKind[h], ctx->aimTracked[h], ctx->aimClock[h].awake);
 }
 
-// Whether a hand is the pad's rather than the pointer's: gamepad mode, with a
-// controller in it. Hands that are tracked instead point as they always do.
+// A mapped controller uses the same exclusion from pointing as a gamepad.
+// Hand tracking is independent of the controller on that side.
 static int padHand(XrCtx* ctx, int h) {
-    return ctx->padMode && ctx->profileKind[h] == PROFILE_CONTROLLER;
+    return !ctx->diagnostics.open && (ctx->padMode || ctx->secondaryHand == h) && ctx->profileKind[h] == PROFILE_CONTROLLER;
 }
 
 // The pad's controller is off the pointer whole: no ray, nothing pressed and
@@ -1371,6 +1445,13 @@ static void gazeTrigger(XrCtx* ctx, const InputFrame* f) {
 
 // Drops whatever the pointer was holding once it stops being watched
 static void releaseInput(XrCtx* ctx, float* out) {
+    ctx->kbMods = 0;
+    ctx->kbShiftTime = 0;
+    ctx->panelDrag = ctx->wristVisible = 0;
+    ctx->gazeRestNs = 0;
+    memset(ctx->handPoseAt, 0, sizeof(ctx->handPoseAt));
+    memset(ctx->palmSince, 0, sizeof(ctx->palmSince));
+    memset(ctx->kbRepeats, 0, sizeof(ctx->kbRepeats));
     ctx->buttonsDown = 0;
     ctx->beamVisible = 0;
     // Nothing is being read, so last frame's answer must not stand
@@ -1488,6 +1569,40 @@ static void roomHover(XrCtx* ctx, InputFrame* f, int h) {
     f->hitV[h] = pv;
 }
 
+// Pictures take priority over neighbouring controls. In the gaps the
+// first actual handle wins over any margin, in compositor stacking order.
+static void desktopHover(XrCtx* ctx, InputFrame* f, int h) {
+    Desktop* d = &ctx->desktop;
+    DesktopRegion r;
+    float u, v;
+    if (desktopHit(d, ctx->videoWidth, streamAspect(ctx), ctx->cylinderSupported,
+                   f->aimPoses[h], &r, &u, &v)) {
+        f->region[h] = r.index;
+        f->hitU[h] = u;
+        f->hitV[h] = v;
+        f->hovers[h] = HOVER_SCREEN;
+        return;
+    }
+    for (int layer = desktopCount(d->slot) - 1; layer >= 0; layer--) {
+        r = screenRegion(ctx, desktopIndex(d, layer));
+        DesktopScreen s = r.screen;
+        if (!screenProject(f->aimPoses[h], s.pose, s.width, r.height, s.radius, r.curved, &u, &v)) continue;
+        float fit = r.curved ? cylinderFit(s.width, s.radius) : 1;
+        BarFrame bar = {.pose = s.pose, .width = s.width * fit, .height = r.height * fit,
+                        .radius = s.radius, .curved = r.curved};
+        int corner = 0;
+        int hover = hoverTest(u, v, s.width, r.height, CORNER_FRAC * s.width, &corner);
+        hover = furnitureHover(ctx, hover, u, v, &bar);
+        if (hover == HOVER_NONE || (hover == HOVER_HALO && f->hovers[h] != HOVER_NONE)) continue;
+        f->region[h] = r.index;
+        f->hitU[h] = u;
+        f->hitV[h] = v;
+        f->corners[h] = corner;
+        f->hovers[h] = hover;
+        if (hover != HOVER_HALO) return;
+    }
+}
+
 // Where a source's ray lands: the keyboard, the picture and its furniture, or
 // in a room the picture and the stand in
 static void hoverSource(XrCtx* ctx, InputFrame* f, int h) {
@@ -1503,6 +1618,9 @@ static void hoverSource(XrCtx* ctx, InputFrame* f, int h) {
         f->hovers[h] = HOVER_KBPANEL;
         f->hitU[h] = kbU;
         f->hitV[h] = kbV;
+    }
+    else if (ctx->desktop.slot) {
+        desktopHover(ctx, f, h);
     }
     else if (!f->roomOn) {
         if (screenProject(f->aimPoses[h], f->screenPose, ctx->screenWidth, f->height,
@@ -1590,7 +1708,10 @@ static void readSources(XrCtx* ctx, InputFrame* f) {
             f->grab[h] = seenGrip(ctx, h);
             f->stick[h] = seenStick(ctx, h);
             int wasDown = ctx->triggerDown[h];
-            float value = seenTrigger(ctx, h);
+            int gated = ctx->deck.open || (ctx->deck.blocked & (1 << h));
+            float value = gated ? readFloat(ctx,
+                    onHandActions(ctx, h) ? ctx->handPinchAction : ctx->triggerAction, h, &f->deckValid[h])
+                    : seenTrigger(ctx, h);
             // The joints are read whatever is on the hand, since the ray and
             // the point a drag follows come out of them too
             readJoints(ctx, h, &f->xform, &f->headPose, f->headValid);
@@ -1606,6 +1727,8 @@ static void readSources(XrCtx* ctx, InputFrame* f) {
                 int bound = (ctx->extHandClick && ctx->onExtHands[h])
                         || (ctx->msftHandClick && ctx->onMsftHands[h]);
                 ctx->pinchSrc[h] = pinchSource(bound, ctx->handAim, ctx->jointTracking);
+                if (gated && ctx->pinchSrc[h] != PINCH_SRC_VALUE)
+                    f->deckValid[h] = ctx->deck.pinchValid[h];
                 ctx->pinchDown[h] = pinchStep(ctx->pinchSrc[h], ctx->onExtHands[h],
                                               ctx->pinchDown[h], value, ctx->aimPinch[h],
                                               ctx->tipsValid[h], ctx->tipGap[h]);
@@ -1710,12 +1833,32 @@ static void readSources(XrCtx* ctx, InputFrame* f) {
                                              f->dt, ctx->aimMinCutoff, ctx->aimBeta);
             filtered.orientation = euroFilterQuat(&ctx->aimFilterRot[h], filtered.orientation,
                                                   f->dt, ctx->aimMinCutoff, ctx->aimBeta);
+            // The fingers close towards each other on a pinch. Briefly
+            // anchor the hit before that motion, then allow a deliberate drag.
+            if (ctx->usingHands[h] || fromJoints) {
+                if (ctx->triggerEdge[h] && ctx->handPoseAt[h] &&
+                        f->now - ctx->handPoseAt[h] < 60000000LL &&
+                        aimNear(filtered.orientation, ctx->lastHandPose[h].orientation)) {
+                    ctx->pinchAnchor[h] = ctx->lastHandPose[h];
+                    ctx->anchoredUntil[h] = f->now + 70000000LL;
+                }
+                ctx->lastHandPose[h] = filtered;
+                ctx->handPoseAt[h] = f->now;
+                if (!ctx->triggerDown[h]) ctx->anchoredUntil[h] = 0;
+                if (f->now < ctx->anchoredUntil[h]) filtered = ctx->pinchAnchor[h];
+            } else {
+                ctx->handPoseAt[h] = ctx->anchoredUntil[h] = 0;
+            }
             f->aimPoses[h] = filtered;
         }
         else {
             f->aimPoses[h] = loc.pose;
         }
         f->aimValid[h] = 1;
+        if (h < HAND_COUNT && (ctx->deck.open || ctx->deck.blocked)) {
+            f->deckValid[h] &= fromJoints ? ctx->profileKind[h] != PROFILE_CONTROLLER &&
+                    ctx->deck.wristValid[h] : ctx->aimTracked[h];
+        }
 
         if (ctx->poseSeen[h] && f->dt > 0.0f) {
             Vec3 now3 = { loc.pose.position.x, loc.pose.position.y, loc.pose.position.z };
@@ -1751,6 +1894,18 @@ static void readSources(XrCtx* ctx, InputFrame* f) {
         if (gazeMode && h < HAND_COUNT && (ctx->usingHands[h] || fromJoints)) {
             f->pinchOnly[h] = 1;
             continue;
+        }
+        if (h == SRC_GAZE) {
+            if (!ctx->gazeRestNs || !aimNear(ctx->gazeRestDirection, loc.pose.orientation)) {
+                ctx->gazeRestDirection = loc.pose.orientation;
+                ctx->gazeRestNs = f->now;
+            }
+            // Keep tracking alive for the hand fallback, but do not light
+            // controls that the eyes are merely passing over.
+            if (f->now - ctx->gazeRestNs < 40000000LL && !ctx->triggerDown[h]) {
+                f->aimValid[h] = 0;
+                continue;
+            }
         }
         hoverSource(ctx, f, h);
     }
@@ -2154,22 +2309,36 @@ static void openReport(XrCtx* ctx, InputFrame* f) {
 // frame, which is as fast as anyone presses them. Into the report sheet
 // nothing is held, since nothing there would act on Ctrl, Alt or Win and the
 // host must not be left holding one.
-static void pressKey(XrCtx* ctx, InputFrame* f, int key, int intoReport) {
+static void pressKey(XrCtx* ctx, InputFrame* f, int key, int intoReport, int source) {
     int code = ctx->kbCodes[ctx->kbState][key];
+    if (!intoReport && (code == KB_CODE_CAPS || (code == KB_CODE_SHIFT
+            && ctx->kbShiftTime && f->now - ctx->kbShiftTime < 400000000LL))) {
+        ctx->kbCaps = !ctx->kbCaps;
+        ctx->kbState = ctx->kbCaps ? KB_STATE_UPPER : KB_STATE_LOWER;
+        ctx->kbShiftTime = 0;
+        ctx->kbMods = 0;
+        return;
+    }
+    ctx->kbShiftTime = code == KB_CODE_SHIFT ? f->now : 0;
+    if (code == KB_CODE_SHIFT && ctx->kbCaps) ctx->kbCaps = 0;
     KbPress press = kbPress(ctx->kbState, intoReport ? 0 : ctx->kbMods, code);
     if (intoReport) {
         press.mods = 0;
         press.codeMods = 0;
     }
     if (press.code > 0) {
-        f->out[IN_KEY] = (float)press.code;
-        f->out[IN_KEY_MODS] = (float)press.codeMods;
+        int second = f->out[IN_KEY] >= 0;
+        f->out[second ? IN_KEY_TWO : IN_KEY] = (float)press.code;
+        f->out[second ? IN_KEY_TWO_MODS : IN_KEY_MODS] = (float)press.codeMods;
+        f->out[second ? IN_KEY_TWO_INDEX : IN_KEY_INDEX] = (float)key;
+        f->out[second ? IN_KEY_TWO_SOURCE : IN_KEY_SOURCE] = (float)source;
     }
     if (press.mods != ctx->kbMods) {
         LOGI("keyboard modifiers %d -> %d%s", ctx->kbMods, press.mods,
              press.code > 0 ? ", let go after the key" : "");
     }
-    ctx->kbState = press.sheet;
+    ctx->kbState = ctx->kbCaps && !intoReport && press.sheet == KB_STATE_LOWER
+            ? KB_STATE_UPPER : press.sheet;
     ctx->kbMods = press.mods;
     if (press.hide) {
         ctx->kbOpen = 0;
@@ -2351,7 +2520,7 @@ static void updateCogPanel(XrCtx* ctx, InputFrame* f) {
 
         if (row >= 0 && !cogRowIsTrack(face, row)) {
             // Cells, so a press picks one rather than starting a drag
-            int cell = cogCellAt(pu, cogRowCells(face, row));
+            int cell = cogCellAt(pu, cogRowCells(ctx, face, row));
             ctx->cogHoverSlider = cell >= 0 ? row : -1;
             ctx->cogHoverCell = cell;
             if (cell >= 0 && ctx->triggerEdge[h]) {
@@ -2399,7 +2568,8 @@ static void updateCogPanel(XrCtx* ctx, InputFrame* f) {
 
         // The screen, 3D and Picture tabs have a reset button under their
         // rows
-        int onReset = (face == COG_TAB_SCREEN || face == COG_TAB_3D || face == COG_TAB_PICTURE)
+        int onReset = (face == COG_TAB_SCREEN || face == COG_TAB_PICTURE
+                || (face == COG_TAB_3D && !packedStereo(ctx->stereoMode)))
                 && pu >= COG_RESET_L && pu <= COG_RESET_R
                 && pv >= COG_RESET_T && pv <= COG_RESET_B;
         if (onReset && ctx->triggerEdge[h]) {
@@ -2414,6 +2584,7 @@ static void updateCogPanel(XrCtx* ctx, InputFrame* f) {
             ctx->panelSeparation = ctx->defaultSeparation;
             ctx->separationCurrent = ctx->defaultSeparation;
             ctx->convergence = ctx->defaultConvergence;
+            ctx->warpRedraw = 1;
             f->out[IN_SETTING] = (float)SETTING_RESET_3D;
             f->out[IN_SETTING_VALUE] = 0.0f;
             LOGEV("3d settings reset from the panel to separation %d, convergence %d",
@@ -2425,6 +2596,9 @@ static void updateCogPanel(XrCtx* ctx, InputFrame* f) {
             pictureReset(ctx);
             f->out[IN_SETTING] = (float)SETTING_RESET_PICTURE;
             f->out[IN_SETTING_VALUE] = 0.0f;
+        }
+        else if (onReset && ctx->triggerEdge[h] && ctx->desktop.slot) {
+            desktopResetSelected(ctx);
         }
         else if (onReset && ctx->triggerEdge[h]) {
             // Hands the curve back to the preference and drops the
@@ -2545,7 +2719,7 @@ static void updateReport(XrCtx* ctx, InputFrame* f) {
             ctx->kbKeyDown = key >= 0 && ctx->triggerDown[h];
             if (key >= 0 && ctx->triggerEdge[h]) {
                 ctx->clickPending = 1;
-                pressKey(ctx, f, key, 1);
+                pressKey(ctx, f, key, 1, h);
                 swallowTrigger(ctx, h);
             }
             break;
@@ -2777,7 +2951,7 @@ static void updateFurniture(XrCtx* ctx, InputFrame* f) {
     else if (f->hover == HOVER_AIMBUTTON) {
         ctx->aimButtonHot = 1;
         if (ctx->triggerEdge[f->hand]) {
-            int on = !headAimSwitchOn(ctx->headAimSetting, ctx->headAimFlipped);
+            int on = !headControlOn(ctx);
             setHeadAimOn(ctx, on, "the bar button");
             // Nothing shows it until the head turns, by which time the game
             // has turned with it
@@ -2797,10 +2971,75 @@ static void updateFurniture(XrCtx* ctx, InputFrame* f) {
         int key = kbKeyAt(ctx, f->hitU[f->hand], f->hitV[f->hand]);
         ctx->kbHoverKey = key;
         ctx->kbKeyDown = key >= 0 && ctx->triggerDown[f->hand];
-        if (key >= 0 && ctx->triggerEdge[f->hand]) {
-            pressKey(ctx, f, key, 0);
+        // Both hands can type. The winning ray only determines the highlight.
+    }
+}
+
+static void typeWithHands(XrCtx* ctx, InputFrame* f) {
+    if (!ctx->kbOpen || ctx->reportOpen || ctx->pickerOpen || ctx->cogOpen ||
+            ctx->hintOpen || ctx->exitConfirmOpen || ctx->kofiOpen) {
+        memset(ctx->kbRepeats, 0, sizeof(ctx->kbRepeats));
+        if (!ctx->kbOpen) {
+            ctx->kbCaps = 0;
+            ctx->kbShiftTime = 0;
+        }
+        return;
+    }
+    f->out[IN_KB_ACTIVE] = 1;
+    int held = 0;
+    for (int h = 0; h < SRC_COUNT && ctx->kbOpen; h++) {
+        int over = canPoint(ctx, f, h) && f->hovers[h] == HOVER_KBPANEL;
+        int key = over ? kbKeyAt(ctx, f->hitU[h], f->hitV[h]) : -1;
+        if (!ctx->triggerDown[h]) key = -1;
+        if (key >= 0) held |= 1 << h;
+        int code = key < 0 ? 0 : ctx->kbCodes[ctx->kbState][key];
+        if (kbRepeatStep(&ctx->kbRepeats[h], key, code, ctx->triggerEdge[h], f->now)) {
+            pressKey(ctx, f, key, 0, h);
+            ctx->clickPending = 1;
+            swallowTrigger(ctx, h);
         }
     }
+    f->out[IN_KB_HELD] = held;
+}
+
+// A grip over a floating keyboard or settings sheet carries the panel
+// around the viewer. Use the original pose for every sample to avoid drift.
+static int movePanel(XrCtx* ctx, InputFrame* f) {
+    if (!f->headValid || ctx->grabMode != GRAB_NONE || ctx->cogDragSlider >= 0 ||
+            ctx->reportOpen || ctx->exitConfirmOpen || ctx->pickerOpen || ctx->padMode ||
+            (!ctx->cogOpen && !ctx->kbOpen)) {
+        ctx->panelDrag = 0;
+        return 0;
+    }
+    int kind = ctx->cogOpen ? 1 : 2;
+    XrPosef* pose = kind == 1 ? &ctx->cogPose : &ctx->kbPose;
+    if (ctx->panelDrag && ctx->panelDrag != kind) ctx->panelDrag = 0;
+    if (!ctx->panelDrag) {
+        for (int h = 0; h < HAND_COUNT; h++) {
+            if (!canPoint(ctx, f, h) || f->grab[h] <= PRESS_ON || ctx->grabDown[h]
+                    || ctx->triggerDown[h]) continue;
+            float u, v;
+            if (!screenProject(f->aimPoses[h], *pose, kind == 1 ? ctx->cogW : ctx->kbW,
+                    kind == 1 ? ctx->cogH : ctx->kbH, 0, 0, &u, &v) ||
+                    u < 0 || u > 1 || v < 0 || v > 1) continue;
+            ctx->panelDrag = kind;
+            ctx->panelHand = h;
+            ctx->panelOrigin = *pose;
+            ctx->panelPivot = f->headPose.position;
+            ctx->panelAim = f->aimPoses[h].orientation;
+            break;
+        }
+    }
+    if (!ctx->panelDrag) return 0;
+    int h = ctx->panelHand;
+    if (!f->aimValid[h] || f->grab[h] <= PRESS_OFF) {
+        ctx->panelDrag = 0;
+        return 0;
+    }
+    XrQuaternionf turn = quatMul(f->aimPoses[h].orientation, quatConj(ctx->panelAim));
+    *pose = orbitPanel(ctx->panelOrigin, ctx->panelPivot, turn);
+    if (ctx->triggerDown[h]) swallowTrigger(ctx, h);
+    return 1;
 }
 
 // A press that lands on nothing at all puts the keyboard away, the same way
@@ -2878,8 +3117,15 @@ static void beamToHandle(XrCtx* ctx, InputFrame* f) {
 
 // Ends the ray on the furniture under it, whichever plane that sits on
 static void beamToFurniture(XrCtx* ctx, InputFrame* f) {
-    Vec3 end = furniturePoint(ctx, f->hover, f->hitU[f->hand], f->hitV[f->hand],
-                              f->screenPose, f->height, f->radius, f->curved, &f->bar);
+    Vec3 end;
+    if (ctx->desktop.slot && f->hover == HOVER_HALO) {
+        DesktopRegion r = screenRegion(ctx, f->region[f->hand]);
+        end = screenPoint(f->hitU[f->hand], f->hitV[f->hand], r.screen.pose, r.screen.width,
+                          r.height, r.screen.radius, r.curved);
+    } else {
+        end = furniturePoint(ctx, f->hover, f->hitU[f->hand], f->hitV[f->hand],
+                             f->screenPose, f->height, f->radius, f->curved, &f->bar);
+    }
     ctx->beamStart = f->aimPoses[f->hand].position;
     ctx->beamEnd.x = end.x;
     ctx->beamEnd.y = end.y;
@@ -2901,10 +3147,22 @@ static void sendPointer(XrCtx* ctx, InputFrame* f, int hit) {
     ctx->lastHand = f->hand;
     ctx->lastHitNs = f->now;
 
-    float u = euroFilter(&ctx->filterU, f->hitU[f->hand], f->dt, ctx->pointerMinCutoff,
+    // Filter in desktop coordinates. Filtering local coordinates across
+    // a seam would interpolate from 1 to 0 across an entire screen.
+    float rawU = f->hitU[f->hand];
+    DesktopRegion r = {0};
+    if (ctx->desktop.slot) {
+        r = screenRegion(ctx, f->region[f->hand]);
+        rawU = desktopU(r, ctx->videoWidth, rawU);
+    }
+    float u = euroFilter(&ctx->filterU, rawU, f->dt, ctx->pointerMinCutoff,
                          ctx->pointerBeta);
     float v = euroFilter(&ctx->filterV, f->hitV[f->hand], f->dt, ctx->pointerMinCutoff,
                          ctx->pointerBeta);
+    if (ctx->desktop.slot) {
+        u = fmaxf(desktopU(r, ctx->videoWidth, 0), fminf(desktopU(r, ctx->videoWidth, 1), u));
+        v = fmaxf(0, fminf(1, v));
+    }
     if (ctx->headAimActive) {
         // The head is turning the host's mouse, so a position from the ray
         // would fight it. The ray moves the cursor by how far its point moved
@@ -2923,8 +3181,13 @@ static void sendPointer(XrCtx* ctx, InputFrame* f, int hit) {
 
     // The ray is only drawn when it lands on something, which is what
     // makes a laser readable rather than a light show
-    Vec3 endPoint = screenPoint(u, v, f->screenPose, ctx->screenWidth, f->height, f->radius,
-                                f->curved);
+    Vec3 endPoint;
+    if (ctx->desktop.slot) {
+        float local = (u * ctx->videoWidth - r.x) / r.pixels;
+        endPoint = screenPoint(local, v, r.screen.pose, r.screen.width, r.height, r.screen.radius, r.curved);
+    } else {
+        endPoint = screenPoint(u, v, f->screenPose, ctx->screenWidth, f->height, f->radius, f->curved);
+    }
     ctx->beamStart = f->aimPoses[f->hand].position;
     ctx->beamEnd.x = endPoint.x;
     ctx->beamEnd.y = endPoint.y;
@@ -2943,10 +3206,11 @@ static void updateButtons(XrCtx* ctx, InputFrame* f, int hit) {
         }
     }
     // Only a controller has these, and in gamepad mode they are the pad's
-    if (!ctx->padMode && actionBool(ctx, ctx->rightClickAction, -1)) {
+    int primary = ctx->secondaryHand < 0 ? -1 : 1 - ctx->secondaryHand;
+    if (!ctx->padMode && actionBool(ctx, ctx->rightClickAction, primary)) {
         mask |= VR_BUTTON_RIGHT;
     }
-    if (!ctx->padMode && actionBool(ctx, ctx->middleClickAction, -1)) {
+    if (!ctx->padMode && actionBool(ctx, ctx->middleClickAction, primary)) {
         mask |= VR_BUTTON_MIDDLE;
     }
     // A press only counts while aimed at the screen, but a release always
@@ -2996,7 +3260,7 @@ static void updateScroll(XrCtx* ctx, InputFrame* f, int hit) {
     // gamepad shortcut they scroll nothing
     XrVector2f stick = { 0.0f, 0.0f };
     if (!ctx->padMode && !chordHasStickClick(ctx)) {
-        stick = actionVec2(ctx, ctx->scrollAction, -1);
+        stick = actionVec2(ctx, ctx->scrollAction, ctx->secondaryHand < 0 ? -1 : 1 - ctx->secondaryHand);
     }
     int offPicture = !ctx->pointerSleepOn
             && (f->hover == HOVER_NONE || f->hover == HOVER_HALO);
@@ -3076,14 +3340,17 @@ static int headAimDoing(int what) {
 // can be looked at without turning the game, and while the session is not
 // focused or the splash is up.
 static void updateHeadAim(XrCtx* ctx, int headLocked, float* out) {
-    int active = headAimSwitchOn(ctx->headAimSetting, ctx->headAimFlipped) && headLocked
-            && roomEffective(ctx) <= 0;
+    int locked = headLocked && roomEffective(ctx) <= 0;
+    int controllerMouse = ctx->motionMode ||
+            (ctx->padMode && (ctx->padProfile.gyro || ctx->padProfile.mouse));
+    int active = !controllerMouse && headControlOn(ctx) && locked;
+    int desktop = !controllerMouse && headControlOn(ctx) && !locked;
     int paused = !ctx->sessionRunning || ctx->sessionState != XR_SESSION_STATE_FOCUSED
             || ctx->splash.phase != SPLASH_GONE || !ctx->placementValid || panelUp(ctx);
     int tracked = 0;
     float yaw = 0.0f;
     float pitch = 0.0f;
-    if (active && !paused) {
+    if ((active || desktop) && !paused) {
         // A held orientation is not a tracked one, and turning from it to the
         // real one when tracking comes back would read as a turn
         const XrSpaceLocationFlags needed = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT
@@ -3092,7 +3359,27 @@ static void updateHeadAim(XrCtx* ctx, int headLocked, float* out) {
         tracked = XR_SUCCEEDED(xrLocateSpace(ctx->viewSpace, ctx->localSpace,
                                              ctx->predictedDisplayTime, &head))
                 && (head.locationFlags & needed) == needed;
-        if (tracked) {
+        if (tracked && desktop && !ctx->headAimRecentring && ctx->grabMode == GRAB_NONE
+                && (head.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)) {
+            int curved = roomEffective(ctx) <= 0 && effectiveCurvature(ctx) > 0.01f
+                    && ctx->cylinderSupported;
+            if (ctx->desktop.slot) {
+                DesktopRegion r;
+                float u, v;
+                if (desktopHit(&ctx->desktop, ctx->videoWidth, streamAspect(ctx), ctx->cylinderSupported,
+                               head.pose, &r, &u, &v)) {
+                    out[IN_HIT] = 1;
+                    out[IN_U] = desktopU(r, ctx->videoWidth, u);
+                    out[IN_V] = v;
+                }
+            }
+            else if (headPointerHit(head.pose, ctx->screenPose, ctx->screenWidth,
+                               ctx->screenWidth * videoAspect(ctx), ctx->screenRadius, curved,
+                               &out[IN_U], &out[IN_V])) {
+                out[IN_HIT] = 1.0f;
+            }
+        }
+        else if (tracked && active) {
             headAimAngles(head.pose.orientation, &yaw, &pitch);
         }
     }
@@ -3160,20 +3447,23 @@ static void updateHeadAim(XrCtx* ctx, int headLocked, float* out) {
 
 // One controller as the pad reads it, all zero for a hand without one. Read
 // whole in pointer mode too, since the shortcuts are made of its controls.
-static void readPadHand(XrCtx* ctx, int h, PadHand* p) {
+static int readPadHand(XrCtx* ctx, int h, PadHand* p) {
     memset(p, 0, sizeof(*p));
-    if (ctx->profileKind[h] != PROFILE_CONTROLLER) {
-        return;
-    }
-    p->grip = actionFloat(ctx, ctx->grabAction, h);
-    p->menu = h == HAND_LEFT && actionBool(ctx, ctx->menuAction, h);
-    p->trigger = actionFloat(ctx, ctx->triggerAction, h);
-    XrVector2f stick = actionVec2(ctx, ctx->scrollAction, h);
+    if (ctx->profileKind[h] != PROFILE_CONTROLLER) return 0;
+    // Reduced profiles may never supply some actions. A change in the set
+    // invalidates the whole sample, particularly Menu going inactive mid-hold.
+    int grip, menu = 0, trigger, stickActive, click, lower, upper;
+    p->grip = readFloat(ctx, ctx->grabAction, h, &grip);
+    p->menu = h == HAND_LEFT && readBool(ctx, ctx->menuAction, h, &menu);
+    p->trigger = readFloat(ctx, ctx->triggerAction, h, &trigger);
+    XrVector2f stick = readVec2(ctx, ctx->scrollAction, h, &stickActive);
     p->stickX = stick.x;
     p->stickY = stick.y;
-    p->stickClick = actionBool(ctx, ctx->toggleAction, h);
-    p->lower = actionBool(ctx, ctx->rightClickAction, h);
-    p->upper = actionBool(ctx, ctx->middleClickAction, h);
+    p->stickClick = readBool(ctx, ctx->toggleAction, h, &click);
+    p->lower = readBool(ctx, ctx->rightClickAction, h, &lower);
+    p->upper = readBool(ctx, ctx->middleClickAction, h, &upper);
+    return trigger | (grip << 1) | (menu << 2) | (stickActive << 3) |
+            (click << 4) | (lower << 5) | (upper << 6);
 }
 
 // The pad is plugged in on the host in gamepad mode while a controller is in
@@ -3229,7 +3519,12 @@ static void settlePad(XrCtx* ctx, int plugged, int live, PadState* s, const char
 static void restPad(XrCtx* ctx, const char* why) {
     PadState s;
     padRest(&s);
+    motionReset(&ctx->motion);
+    headAimReset(&ctx->headAim);
+    ctx->pointerBlocked = 1;
     padToggleReset(&ctx->padToggle);
+    ctx->play = (PadPlay){0};
+    ctx->padGrip[0] = ctx->padGrip[1] = 0;
     padChordReset(&ctx->padChord, ctx->padChord.parts);
     settlePad(ctx, padPlugged(ctx), 0, &s, why);
 }
@@ -3266,7 +3561,7 @@ static void hapticOut(XrCtx* ctx, int h, int action, float amp) {
 
 // The host's rumble onto whichever controllers are the pad's this frame, live
 // being 0 where nothing is read this frame, which stops them. What the host
-// asked for stands while the pad is plugged in and goes when it comes out.
+// asked for is discarded on suspension. Resuming requires a fresh request.
 static void updateRumble(XrCtx* ctx, int live) {
     if (ctx->hapticAction == XR_NULL_HANDLE || !ctx->hapticBound) {
         return;
@@ -3283,8 +3578,8 @@ static void updateRumble(XrCtx* ctx, int live) {
             hapticOut(ctx, h, action[h], amp[h]);
         }
     }
-    if (!ctx->padAttached && ctx->rumbleOn) {
-        LOGI("rumble from the host dropped after %ld pulses: the pad is out", ctx->rumblePulses);
+    if ((!live || !ctx->padAttached) && ctx->rumbleOn) {
+        LOGI("rumble from the host dropped after %ld pulses: the pad is inactive", ctx->rumblePulses);
         ctx->rumbleOn = 0;
         padRumbleReset(&ctx->rumble);
     }
@@ -3328,6 +3623,20 @@ static void logChord(XrCtx* ctx, int event, const PadState* rawPad) {
     }
 }
 
+// A valid but inferred pose cannot drive controller input.
+static int trackedController(XrCtx* ctx, int h, XrQuaternionf* rotation) {
+    if (ctx->profileKind[h] != PROFILE_CONTROLLER || !ctx->aimSpaces[h] ||
+            !actionPoseActive(ctx, ctx->aimAction, h)) return 0;
+    XrSpaceLocation loc = { XR_TYPE_SPACE_LOCATION };
+    const XrSpaceLocationFlags valid = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT |
+            XR_SPACE_LOCATION_POSITION_VALID_BIT;
+    if (xrLocateSpace(ctx->aimSpaces[h], ctx->localSpace, ctx->predictedDisplayTime, &loc)
+            != XR_SUCCESS || (loc.locationFlags & valid) != valid ||
+            !aimFullyTracked((unsigned)loc.locationFlags)) return 0;
+    *rotation = loc.pose.orientation;
+    return 1;
+}
+
 // Gamepad mode's pass, after the actions are synced and before anything
 // points. The shortcut chosen switches modes in either one, and only that one:
 // the left menu button held with the left grip, or a chord, whose parts are
@@ -3335,10 +3644,35 @@ static void logChord(XrCtx* ctx, int event, const PadState* rawPad) {
 // controllers become the pad, which rests while a panel is up: the
 // controllers cannot reach one, and whatever reaches it must not land in the
 // game.
-static void updatePad(XrCtx* ctx) {
+static void updatePad(XrCtx* ctx, int recentering) {
     PadHand* raw = ctx->padRead;
+    PadProfile* config = &ctx->padProfile;
+    XrQuaternionf rotation = {0};
+    int sources = 0, valid = 1;
     for (int h = 0; h < HAND_COUNT; h++) {
-        readPadHand(ctx, h, &raw[h]);
+        int actions = readPadHand(ctx, h, &raw[h]);
+        if (!ctx->padMode || ctx->profileKind[h] != PROFILE_CONTROLLER) continue;
+        XrQuaternionf q;
+        if (!(actions & 1) || !trackedController(ctx, h, &q)) {
+            valid = 0;
+            continue;
+        }
+        sources |= (1 << h) | (actions << (2 + h * 7));
+        if (h == ctx->motionConfig.hand) rotation = q;
+    }
+    int64_t time = ctx->predictedDisplayTime;
+    if (ctx->padMode) {
+        if (!valid || recentering || !ctx->shouldRender || panelUp(ctx) ||
+                !padReady(&ctx->play, config, raw, sources, time)) {
+            restPad(ctx, "waiting for tracking and neutral controls");
+            return;
+        }
+        // Start the shortcut recognisers from the same neutral sample.
+        if (ctx->play.time == time) {
+            padToggleReset(&ctx->padToggle);
+            padChordReset(&ctx->padChord, ctx->padChord.parts);
+            ctx->padGrip[0] = ctx->padGrip[1] = 0;
+        }
     }
     // A chord needs a controller in each hand, and holds nothing back without
     int parts = ctx->profileKind[HAND_LEFT] == PROFILE_CONTROLLER
@@ -3348,8 +3682,11 @@ static void updatePad(XrCtx* ctx) {
         padChordReset(&ctx->padChord, parts);
     }
     int64_t now = nowNs();
-    int chord = padChordStep(&ctx->padChord, &raw[HAND_LEFT], &raw[HAND_RIGHT], now);
-    PadHand seen[HAND_COUNT];
+    int chord = ctx->padMode ? padChordThresholds(&ctx->padChord, raw, raw + 1, now,
+            fminf(config->threshold[0], PAD_TRIGGER_DEADZONE),
+            fminf(config->threshold[1], PAD_TRIGGER_DEADZONE))
+            : padChordStep(&ctx->padChord, raw, raw + 1, now);
+    PadHand* seen = ctx->padSeen;
     padChordApply(&ctx->padChord, &raw[HAND_LEFT], &raw[HAND_RIGHT], &seen[HAND_LEFT],
                   &seen[HAND_RIGHT]);
     for (int h = 0; h < HAND_COUNT; h++) {
@@ -3366,17 +3703,28 @@ static void updatePad(XrCtx* ctx) {
     // The menu button is Start unless its own shortcut is the one chosen and
     // has it
     int startOk = 1;
-    int menuGrip = ctx->padShortcut == PAD_SHORTCUT_MENU_GRIP
+    int menuGrip = (ctx->padMode || !ctx->pointerBlocked) && (!ctx->motionMode || ctx->motion.armed)
+            && ctx->padShortcut == PAD_SHORTCUT_MENU_GRIP
             && padToggleStep(&ctx->padToggle, raw[HAND_LEFT].menu, ctx->padGrip[HAND_LEFT], now,
                              &startOk);
     if (menuGrip || chord == PAD_CHORD_FIRED) {
         setPadMode(ctx, !ctx->padMode, padShortcutName(ctx->padShortcut));
     }
 
-    PadState s;
-    padMap(&seen[HAND_LEFT], &seen[HAND_RIGHT], ctx->padGrip, startOk, ctx->padDeadzone, &s);
-    int plugged = padPlugged(ctx);
-    settlePad(ctx, plugged, plugged && !panelUp(ctx), &s, "a panel is up");
+    if (ctx->secondaryHand >= 0) {
+        ctx->secondaryHeld = secondaryButtons(&seen[ctx->secondaryHand], ctx->secondaryHeld);
+    }
+
+    PadState s = {0};
+    if (ctx->padMode && ctx->play.armed) {
+        padPlayStep(&ctx->play, config, &ctx->motionConfig, rotation, seen,
+                    ctx->padGrip, startOk, time, &s);
+        if (!ctx->play.armed) {
+            restPad(ctx, "controller rotation discontinuity");
+            return;
+        }
+    }
+    settlePad(ctx, padPlugged(ctx), ctx->play.armed, &s, "waiting for neutral controls");
 }
 
 // The panels go when the controllers go to the pad, since nothing on them can
@@ -3395,7 +3743,7 @@ static void padPutPanelsAway(XrCtx* ctx, float* out) {
         ctx->poseDirty = 1;
     }
     if (panelUp(ctx)) {
-        LOGI("gamepad mode put the panels away");
+        LOGI("controller mode put the panels away");
     }
     ctx->cogOpen = 0;
     ctx->pickerOpen = 0;
@@ -3405,6 +3753,36 @@ static void padPutPanelsAway(XrCtx* ctx, float* out) {
     ctx->hintOpen = 0;
     ctx->kofiOpen = 0;
     ctx->buttonsDown = 0;
+}
+
+// The aim space in LOCAL is independent of screen geometry, head lock and
+// pointer smoothing. A valid but inferred controller is not a tracked one.
+static void updateMotion(XrCtx* ctx, float* out) {
+    int tracked = 0;
+    XrQuaternionf rotation = {0};
+    for (int h = 0; h < HAND_COUNT; h++) {
+        padHandAway(ctx, h);
+        XrQuaternionf q;
+        if (!trackedController(ctx, h, &q)) continue;
+        tracked |= 1 << h;
+        if (ctx->motionConfig.hand == h) rotation = q;
+    }
+    MotionConfig* config = &ctx->motionConfig;
+    MotionOutput move = motionStep(&ctx->motion, config, tracked, rotation,
+            ctx->predictedDisplayTime, ctx->padRead, ctx->padSeen);
+    if (!ctx->motion.armed) {
+        padToggleReset(&ctx->padToggle);
+        padChordReset(&ctx->padChord, ctx->padChord.parts);
+    }
+    out[IN_MOTION] = move.buttons;
+    out[IN_MOUSE_DX] = move.dx;
+    out[IN_MOUSE_DY] = move.dy;
+    if (move.tuned) {
+        out[IN_MOTION_X] = config->x;
+        out[IN_MOTION_Y] = config->y;
+        out[IN_MOTION_ACCEL] = config->acceleration;
+        noticePush(&ctx->notices, TOAST_MOTION_TUNE, 0);
+    }
 }
 
 // A room's size left by a corner goes to the preference once the grab is over,
@@ -3424,9 +3802,189 @@ static void emitRoomScreen(XrCtx* ctx, float* out) {
     LOGEV("room %d screen percent %d from a corner", style, roomScreenPercent(ctx, style));
 }
 
+// Keep the live input mode, but give the whole frame to the panel, including
+// entry and dismissal. In particular no controller shortcut is queued for later.
+static void diagnosticsOwnInput(XrCtx* ctx, float* out) {
+    ctx->buttonsDown = ctx->kbOpen = ctx->kbMods = ctx->wristVisible = 0;
+    ctx->scrollCarry = 0;
+    ctx->filterU.valid = ctx->filterV.valid = 0;
+    pointerNudgeReset(&ctx->headAimNudge);
+    restPad(ctx, "diagnostics");
+    out[IN_HIT] = out[IN_MOUSE_DX] = out[IN_MOUSE_DY] = 0;
+    out[ctx->deck.open ? IN_DECK : IN_DIAGNOSTIC] = 1;
+}
+
+static void closeDiagnostics(XrCtx* ctx, float* out) {
+    // After an interruption, an absent hand can come back still pinching.
+    ctx->deck = (Deck){.blocked = ctx->deck.open ? 3 : ctx->deck.blocked};
+    out[IN_DECK] = out[IN_DECK_HELD] = 0;
+    ctx->diagnostics = (Diagnostics){.available = 1, .returning = 1};
+    ctx->cogOpen = ctx->panelDrag = ctx->beamVisible = 0;
+    ctx->panelFades[FADE_COG].level = 0;
+    out[IN_DIAGNOSTIC] = -1;
+}
+
+// Only a real, tracked release may complete a shortcut. Inactive actions,
+// inferred poses and missing pinch data must never look like a trigger up.
+static void pointDeck(XrCtx* ctx, InputFrame* f) {
+    Deck* deck = &ctx->deck;
+    Diagnostics* panel = &ctx->diagnostics;
+    ctx->beamVisible = ctx->beamFree = 0;
+    panel->hover = 0;
+    for (int h = 0; h < HAND_COUNT; h++) {
+        if (ctx->triggerDown[h]) swallowTrigger(ctx, h);
+    }
+    if (!deck->count || !f->headValid || !f->xform.ok) {
+        deck->press = (DeckPress){0};
+        return;
+    }
+
+    if (deck->attached && deck->attached != deck->mount) {
+        ctx->cogPose = deck->floating;
+        ctx->cogW = deck->width;
+        ctx->cogH = ctx->cogW * COG_TEX_H / COG_TEX_W;
+        deck->attached = 0;
+    }
+    if (deck->mount) {
+        int h = deck->mount - 1;
+        if (!deck->attached) {
+            deck->floating = ctx->cogPose;
+            deck->width = ctx->cogW;
+        }
+        ctx->panelDrag = 0;
+        int controller = ctx->profileKind[h] == PROFILE_CONTROLLER;
+        XrVector3f wrist = controller ? f->aimPoses[h].position : deck->wrist[h];
+        if (!(controller ? ctx->aimTracked[h] : deck->wristValid[h] && !ctx->handsLocked)
+                || !f->aimValid[1 - h] || !deckPose(f->headPose, wrist, &ctx->cogPose, &ctx->cogW)) {
+            // Fall back without rewriting the user's preferred hand.
+            ctx->cogPose = deck->floating;
+            ctx->cogW = deck->width;
+            deck->attached = deck->mount = deck->count = 0;
+            deck->press = (DeckPress){0};
+            f->out[IN_DECK] = 1 + DECK_FALLBACK;
+        } else deck->attached = deck->mount;
+        ctx->cogH = ctx->cogW * COG_TEX_H / COG_TEX_W;
+        if (!deck->count) return;
+    } else if (movePanel(ctx, f)) {
+        deck->press = (DeckPress){0};
+        return;
+    }
+
+    int down = ctx->triggerDown[0] || ctx->triggerDown[1];
+    int source = 0, target = 0, neutral = 0, best = 0;
+    if (!(ctx->triggerDown[0] && ctx->triggerDown[1])) {
+        for (int h = 0; h < HAND_COUNT; h++) {
+            if (deck->mount == h + 1 || !f->deckValid[h] || (down && !ctx->triggerDown[h])) continue;
+            // Remember which pinch owned a gaze press, even if both hands
+            // stay in view. Switching between gaze and a hand cancels too.
+            int ray = f->pinchOnly[h] ? SRC_GAZE : h;
+            if (!f->aimValid[ray]) continue;
+            float u, v;
+            if (!screenProject(f->aimPoses[ray], ctx->cogPose, ctx->cogW, ctx->cogH,
+                    0, 0, &u, &v) || u < 0 || u > 1 || v < 0 || v > 1) continue;
+            int id = h + 1 + (ray == SRC_GAZE ? 2 : 0);
+            if (!down) neutral |= 1 << id;
+            int score = deck->press.target && deck->press.source == id ? 4 :
+                    f->handMoved[h] ? 3 : deck->press.source == id ? 2 : 1;
+            if (score <= best) continue;
+            best = score;
+            source = id;
+            target = deckHit(deck, u, v);
+            f->hand = ray;
+            f->hover = HOVER_COGPANEL;
+            f->hitU[ray] = u;
+            f->hitV[ray] = v;
+        }
+    }
+    if (source) {
+        ctx->beamGaze = f->hand == SRC_GAZE;
+        beamToFurniture(ctx, f);
+    }
+    panel->hover = target;
+    int before = deckHeld(deck);
+    int released = deckStep(&deck->press, source, target, down, neutral);
+    int held = deckHeld(deck);
+    f->out[IN_DECK_HELD] = held;
+    if (held && !before) ctx->clickPending = 1;
+    if (released && !before) {
+        int action = deck->rects[(released - 1) * DECK_STRIDE + 4];
+        ctx->clickPending = 1;
+        if (action == DECK_CLOSE) closeDiagnostics(ctx, f->out);
+        else {
+            f->out[IN_DECK] = 1 + action;
+            // A navigation action retires the old hit map immediately.
+            if (action > DECK_SLOTS) {
+                deck->count = panel->hover = 0;
+                deck->press = (DeckPress){0};
+            }
+        }
+    }
+}
+
+static void pointDiagnostics(XrCtx* ctx, InputFrame* f) {
+    Diagnostics* d = &ctx->diagnostics;
+    ctx->beamVisible = ctx->beamFree = 0;
+    for (int h = 0; h < HAND_COUNT; h++) {
+        if (ctx->triggerDown[h]) swallowTrigger(ctx, h);
+    }
+    int both = ctx->triggerDown[0] && ctx->triggerDown[1];
+    int source = 0, target = 0, down = 0, neutral = 0, priority = 0;
+    if (!both && f->headValid && !movePanel(ctx, f)) {
+        for (int h = 0; h < SRC_COUNT; h++) {
+            float u, v;
+            if (!canPoint(ctx, f, h) || (h < HAND_COUNT &&
+                    ctx->profileKind[h] == PROFILE_CONTROLLER && !ctx->aimTracked[h])) continue;
+            if (!screenProject(f->aimPoses[h], ctx->cogPose, ctx->cogW, ctx->cogH,
+                    0, 0, &u, &v) || u < 0 || u > 1 || v < 0 || v > 1) continue;
+            // Both rays may rest on the sheet. A neutral hand can take
+            // over immediately, but never complete the other hand's press.
+            if (!ctx->triggerDown[h]) neutral |= 1 << (h + 1);
+            int score = ctx->triggerDown[h] ? 5 : d->pressed && d->source == h + 1 ? 4 :
+                    h < HAND_COUNT && f->handMoved[h] ? 3 : d->source == h + 1 ? 2 : 1;
+            if (score <= priority) continue;
+            priority = score;
+            source = h + 1;
+            target = diagnosticTarget(u, v);
+            down = ctx->triggerDown[h];
+            f->hand = h;
+            f->hover = HOVER_COGPANEL;
+            f->hitU[h] = u;
+            f->hitV[h] = v;
+            if (down) break;
+        }
+        if (source) {
+            ctx->beamGaze = f->hand == SRC_GAZE;
+            beamToFurniture(ctx, f);
+        }
+    }
+    int action = diagnosticPress(d, source, target, down);
+    d->neutral = neutral;
+    if (action) {
+        ctx->clickPending = 1;
+        if (action == DIAG_CLOSE) closeDiagnostics(ctx, f->out);
+        else if (action == DIAG_DECK) {
+            *d = (Diagnostics){.available = 1, .open = 1};
+            ctx->deck.open = 1;
+            ctx->beamVisible = 0;
+            f->out[IN_DIAGNOSTIC] = -1;
+            f->out[IN_DECK] = 1;
+        }
+        else {
+            f->out[IN_DIAGNOSTIC] = 1 + action;
+            d->mask = 0; // Wait for the sheet matching this action.
+        }
+    }
+}
+
 // The slots read off state rather than written as things happen, filled last
 // so they say what this frame left, then the lot to Java
 static void handBack(JNIEnv* env, XrCtx* ctx, float* out, jfloatArray outArr) {
+    // Only the normal pointer path writes a mask. Early exits release the
+    // held keys and require the controller to return to neutral.
+    if (out[IN_SECONDARY] < 0.0f) {
+        out[IN_SECONDARY] = 0;
+        if (ctx) ctx->secondaryBlocked = 1;
+    }
     int readouts[READOUT_VALUES];
     for (int i = 0; i < READOUT_VALUES; i++) {
         readouts[i] = -1;
@@ -3442,7 +4000,30 @@ static void handBack(JNIEnv* env, XrCtx* ctx, float* out, jfloatArray outArr) {
     out[IN_KB_SHEET] = -1.0f;
     out[IN_REPORT_ZONE] = -1.0f;
     if (ctx != NULL) {
-        out[IN_PAD] = ctx->padAttached ? 1.0f : 0.0f;
+        // Also runs on focus loss and recovery, when releaseInput may
+        // have just ended a drag. Never write a region to the single pose.
+        desktopSync(ctx);
+        if (ctx->desktop.slot) writeInputPose(ctx, out);
+        if (ctx->desktop.dirty) {
+            ctx->desktop.dirty = 0;
+            out[IN_DESKTOP_DIRTY] = 1;
+            out[IN_DESKTOP_SLOT] = ctx->desktop.slot;
+            if (ctx->desktop.slot) desktopSave(activeLayout(ctx), ctx->desktop.slot, out + IN_DESKTOP_POSES);
+        }
+        // A hand or gaze can bring up a panel after the controllers were
+        // read. Settle the report and mouse together, including that frame.
+        if (!ctx->padMode && ctx->padAttached) restPad(ctx, "left gamepad mode");
+        if (ctx->padMode && ctx->play.armed && panelUp(ctx)) restPad(ctx, "panel opened");
+        if (ctx->padMode && (ctx->padAttached || padPlugged(ctx))) {
+            if (!ctx->play.armed || ctx->padProfile.mouse || ctx->padProfile.gyro) {
+                out[IN_HIT] = out[IN_SCROLL] = 0;
+                out[IN_MOUSE_DX] = ctx->play.dx;
+                out[IN_MOUSE_DY] = ctx->play.dy;
+                out[IN_BUTTONS] = ctx->play.mouseButtons;
+            } else out[IN_BUTTONS] = (int)out[IN_BUTTONS] | ctx->play.mouseButtons;
+        }
+        updateRumble(ctx, ctx->play.armed);
+        out[IN_PAD] = !ctx->padAttached ? 0 : ctx->play.armed ? 1 : -1;
         out[IN_PAD_BUTTONS] = (float)ctx->pad.buttons;
         out[IN_PAD_LT] = (float)ctx->pad.leftTrigger;
         out[IN_PAD_RT] = (float)ctx->pad.rightTrigger;
@@ -3463,7 +4044,7 @@ static void handBack(JNIEnv* env, XrCtx* ctx, float* out, jfloatArray outArr) {
         // The display tab's choices while it is up, fading out included
         int showing = ctx->cogOpen || ctx->panelFades[FADE_COG].level > 0.0f;
         out[IN_COG_OPEN] = showing ? 1.0f : 0.0f;
-        if (showing && cogFace(ctx) == COG_TAB_DISPLAY) {
+        if (showing && !ctx->diagnostics.open && cogFace(ctx) == COG_TAB_DISPLAY) {
             for (int m = 0; m < COG_OPTION_COUNT; m++) {
                 // A greyed row has nothing in force to ring
                 out[IN_MARKS + m] = cogRowLive(ctx, COG_TAB_DISPLAY, m)
@@ -3500,11 +4081,14 @@ Java_com_limelight_binding_video_XrRenderer_nativeUpdateInput(JNIEnv* env, jobje
                                                               jboolean pointerEnabled,
                                                               jboolean gazeEnabled,
                                                               jboolean pointerSleep,
+                                                              jboolean recovering, jboolean suspended,
                                                               jfloatArray outArr) {
     XrCtx* ctx = (XrCtx*)(intptr_t)handle;
+    int recentering = ctx && ctx->headAimRecentring;
     float out[IN_SLOTS];
     memset(out, 0, sizeof(out));
     if (ctx != NULL) {
+        if (!recovering && ctx->toastDrawnKind == TOAST_RECOVERY) ctx->toastDrawnKind = -1;
         ctx->gazeEnabled = gazeEnabled;
         ctx->pointerSleepOn = pointerSleep;
         ctx->headLockedPref = headLocked;
@@ -3520,27 +4104,40 @@ Java_com_limelight_binding_video_XrRenderer_nativeUpdateInput(JNIEnv* env, jobje
         // The same for head aim, which turns the game with the pointer off
         ctx->inputFrames++;
         updateHeadAim(ctx, headLocked, out);
+        if (recovering || ctx->recoveryHeld || suspended || ctx->inputInterrupted) {
+            out[IN_HIT] = out[IN_MOUSE_DX] = out[IN_MOUSE_DY] = 0;
+        }
     }
     // Zero is a real cell, so "nothing picked" has to be said explicitly. Every
     // early return below would otherwise read as a press on the first one. Same
     // for the setting id, and nothing clears it again once a row has written
     // one, so the early returns carry it out too.
+    out[IN_SECONDARY] = -1.0f;
     out[IN_PICKER_PICK] = -1.0f;
     out[IN_SETTING] = -1.0f;
     // Backspace is 8, so a zeroed slot would type one every frame
     out[IN_KEY] = -1.0f;
+    out[IN_KEY_TWO] = -1.0f;
     out[IN_REPORT] = -1.0f;
+
+    if (ctx && (recovering || suspended || ctx->inputInterrupted ||
+            ctx->sessionState != XR_SESSION_STATE_FOCUSED || ctx->diagnostics.available < 0 ||
+            (ctx->deck.open && (recentering || !ctx->inputReady || !ctx->placementValid ||
+                    ctx->splash.phase != SPLASH_GONE || !ctx->shouldRender)))) {
+        ctx->diagnostics.menuSince = 0;
+        if (ctx->diagnostics.open) closeDiagnostics(ctx, out);
+    }
 
     // Anything held has to come back up when pointing stops, or the host is
     // left with a stuck button. Nothing is pointed at under the splash either:
     // it hides everything a press could land on. The pad lets go the same way.
-    if (ctx == NULL || !ctx->inputReady || !ctx->placementValid
-            || ctx->sessionState != XR_SESSION_STATE_FOCUSED
-            || ctx->splash.phase != SPLASH_GONE) {
+    if (ctx == NULL || !ctx->inputReady || ctx->sessionState != XR_SESSION_STATE_FOCUSED
+            || suspended || ctx->inputInterrupted
+            || (!recovering && (!ctx->placementValid || ctx->splash.phase != SPLASH_GONE))) {
         if (ctx != NULL) {
             releaseInput(ctx, out);
+            ctx->inputInterrupted = 0;
             restPad(ctx, "the session is not focused");
-            updateRumble(ctx, 0);
         }
         handBack(env, ctx, out, outArr);
         return;
@@ -3553,21 +4150,108 @@ Java_com_limelight_binding_video_XrRenderer_nativeUpdateInput(JNIEnv* env, jobje
     XrActionsSyncInfo sync = { XR_TYPE_ACTIONS_SYNC_INFO };
     sync.countActiveActionSets = 1;
     sync.activeActionSets = &active;
-    if (XR_FAILED(xrSyncActions(ctx->session, &sync))) {
-        ctx->buttonsDown = 0;
+    if (xrSyncActions(ctx->session, &sync) != XR_SUCCESS) {
+        out[IN_HIT] = out[IN_MOUSE_DX] = out[IN_MOUSE_DY] = 0;
+        releaseInput(ctx, out);
+        if (ctx->diagnostics.open) closeDiagnostics(ctx, out);
+        ctx->diagnostics.menuSince = 0;
         restPad(ctx, "the controllers could not be read");
-        updateRumble(ctx, 0);
         handBack(env, ctx, out, outArr);
         return;
     }
     // The controller models read their grips off this sync
     ctx->actionsSynced = 1;
 
+    // Recovery owns the triggers even in gamepad mode or with pointing off.
+    // Wait for release before handing them back to the game or a panel.
+    if (recovering || ctx->recoveryHeld) {
+        releaseInput(ctx, out);
+        restPad(ctx, "stream interrupted");
+        int mask = 0;
+        for (int h = 0; h < HAND_COUNT; h++) {
+            float value = seenTrigger(ctx, h);
+            int down = value >= PRESS_ON;
+            if (ctx->profileKind[h] != PROFILE_CONTROLLER && ctx->handsEnabled) {
+                FrameXform local = {0};
+                readJoints(ctx, h, &local, NULL, 0);
+                int bound = (ctx->extHandClick && ctx->onExtHands[h])
+                        || (ctx->msftHandClick && ctx->onMsftHands[h]);
+                int source = pinchSource(bound, ctx->handAim, ctx->jointTracking);
+                down = pinchStep(source, ctx->onExtHands[h], ctx->pinchDown[h], value,
+                                 ctx->aimPinch[h], ctx->tipsValid[h], ctx->tipGap[h]);
+                ctx->pinchDown[h] = down;
+            }
+            if (down) mask |= 1 << h;
+        }
+        ctx->recoveryHeld = mask;
+        out[IN_RECOVERY] = 1 + mask;
+        handBack(env, ctx, out, outArr);
+        return;
+    }
+
     // The pad before anything points, so a switch between the two lands
     // before the controllers are read for the pointer
-    updatePad(ctx);
-    updateRumble(ctx, 1);
-    if (!pointerEnabled) {
+    Diagnostics* d = &ctx->diagnostics;
+    if (d->returning) {
+        PadHand raw[HAND_COUNT];
+        for (int h = 0; h < HAND_COUNT; h++) readPadHand(ctx, h, &raw[h]);
+        if (motionNeutral(raw)) d->returning = 0;
+        releaseInput(ctx, out);
+        restPad(ctx, "leaving diagnostics");
+        out[IN_HIT] = out[IN_MOUSE_DX] = out[IN_MOUSE_DY] = 0;
+        handBack(env, ctx, out, outArr);
+        return;
+    }
+    if (!d->open) {
+        updatePad(ctx, recentering);
+        // Left Menu alone is unused in motion aim. The grip chord retains
+        // priority. Require a tracked, armed aim before starting the hold.
+        if (d->available && diagnosticHold(d, ctx->motionMode && ctx->motion.armed &&
+                ctx->padRead[HAND_LEFT].menu && !ctx->padGrip[HAND_LEFT] &&
+                !ctx->padToggle.menuTaken && !recentering, ctx->predictedDisplayTime)) {
+            ctx->cogPose = cogPanelPose(ctx, &ctx->cogW, &ctx->cogH);
+            ctx->cogTab = COG_TAB_DISPLAY;
+            ctx->cogOpen = d->open = 1;
+        }
+    }
+    if (d->open) diagnosticsOwnInput(ctx, out);
+
+    if (!d->open && ctx->motionMode) {
+        // A panel opened by hands must close before controllers take over.
+        if (panelUp(ctx) && (ctx->profileKind[0] == PROFILE_CONTROLLER ||
+                ctx->profileKind[1] == PROFILE_CONTROLLER)) ctx->padPutAway = 1;
+        padPutPanelsAway(ctx, out);
+        int click = ctx->padSeen[0].stickClick || ctx->padSeen[1].stickClick;
+        // Keep either stick as a way out, even with a missing aim hand.
+        if (!ctx->pointerBlocked && click && !recentering) {
+            setPadMode(ctx, 0, "thumbstick");
+            ctx->pointerOn = 1;
+        } else if (!ctx->padRead[0].stickClick && !ctx->padRead[1].stickClick) {
+            ctx->pointerBlocked = 0;
+        }
+        if (!ctx->motionMode || ctx->profileKind[0] == PROFILE_CONTROLLER ||
+                ctx->profileKind[1] == PROFILE_CONTROLLER || !pointerEnabled) {
+            releaseInput(ctx, out);
+            if (ctx->motionMode && !recentering) updateMotion(ctx, out);
+            else motionReset(&ctx->motion);
+            handBack(env, ctx, out, outArr);
+            return;
+        }
+        // Hands alone can reach the Display tab. Never fall through to host
+        // pointer dispatch when the controllers disappear.
+        motionReset(&ctx->motion);
+    }
+    if (!d->open && !ctx->padMode && ctx->pointerBlocked) {
+        if (motionNeutral(ctx->padRead) && motionNeutral(ctx->padSeen)) {
+            ctx->pointerBlocked = 0;
+            ctx->togglePrev = 0;
+        }
+        releaseInput(ctx, out);
+        out[IN_HIT] = out[IN_MOUSE_DX] = out[IN_MOUSE_DY] = 0;
+        handBack(env, ctx, out, outArr);
+        return;
+    }
+    if (!d->open && !pointerEnabled) {
         // The pointer is switched off in the settings, so only the pad and
         // the switch to it are read
         releaseInput(ctx, out);
@@ -3578,10 +4262,10 @@ Java_com_limelight_binding_video_XrRenderer_nativeUpdateInput(JNIEnv* env, jobje
 
     // In gamepad mode the stick clicks are the pad's, and while the gamepad
     // shortcut has one each hand is read as the shortcut leaves it
-    int toggle = chordHasStickClick(ctx)
-            ? seenStickClick(ctx, HAND_LEFT) || seenStickClick(ctx, HAND_RIGHT)
+    int toggle = ctx->secondaryHand >= 0 ? seenStickClick(ctx, 1 - ctx->secondaryHand)
+            : chordHasStickClick(ctx) ? seenStickClick(ctx, HAND_LEFT) || seenStickClick(ctx, HAND_RIGHT)
             : actionBool(ctx, ctx->toggleAction, -1);
-    if (toggle && !ctx->togglePrev && !ctx->padMode) {
+    if (!d->open && toggle && !ctx->togglePrev && !ctx->padMode) {
         ctx->pointerOn = !ctx->pointerOn;
         LOGI("pointer %s", ctx->pointerOn ? "on" : "off");
     }
@@ -3596,7 +4280,7 @@ Java_com_limelight_binding_video_XrRenderer_nativeUpdateInput(JNIEnv* env, jobje
     // and flattens it whatever the preference and the panel say.
     f.roomOn = roomEffective(ctx) > 0;
     f.xform.toHead = headLocked && !f.roomOn;
-    f.height = ctx->screenWidth * (float)ctx->videoHeight / (float)ctx->videoWidth;
+    f.height = ctx->screenWidth * videoAspect(ctx);
     f.curved = !f.roomOn && effectiveCurvature(ctx) > 0.01f && ctx->cylinderSupported;
     f.radius = ctx->screenRadius;
     f.cornerSide = cornerSide(ctx);
@@ -3606,6 +4290,7 @@ Java_com_limelight_binding_video_XrRenderer_nativeUpdateInput(JNIEnv* env, jobje
     f.now = nowNs();
     f.dt = ctx->lastInputNs != 0 ? (f.now - ctx->lastInputNs) / 1e9f : 0.0f;
     ctx->lastInputNs = f.now;
+    if (ctx->deck.open && f.dt > .25f) ctx->deck.press = (DeckPress){0};
     if (f.dt > 0.1f) {
         f.dt = 0.1f;
     }
@@ -3634,19 +4319,58 @@ Java_com_limelight_binding_video_XrRenderer_nativeUpdateInput(JNIEnv* env, jobje
     }
     updateHeadTurn(ctx, &f);
 
+    ctx->wristVisible = 0;
     readSources(ctx, &f);
+    if (!ctx->deck.open && ctx->deck.blocked) {
+        for (int h = 0; h < HAND_COUNT; h++) {
+            if (!(ctx->deck.blocked & (1 << h))) continue;
+            if (f.aimValid[h] && f.deckValid[h] && !ctx->triggerDown[h]) ctx->deck.blocked &= ~(1 << h);
+            ctx->triggerDown[h] = ctx->triggerEdge[h] = 0;
+        }
+    }
+    // A settling gaze deliberately has no pointer yet. Only losing
+    // tracking resets its fixation timer.
+    if (!f.gazeUsable) ctx->gazeRestNs = 0;
     gazeBridgeTrack(&ctx->gazeBridge, f.gazeAsked, f.gazeUsable, f.now);
     updateLockGesture(ctx, &f);
     applyHandLock(ctx, &f);
-    updatePointerWake(ctx, &f);
+    if (ctx->handsLocked || panelUp(ctx)) ctx->wristVisible = 0;
+    out[IN_WRIST] = ctx->wristVisible;
+    if (d->open) ctx->pointerAwake = 1;
+    // A swallowed wake trigger cannot serve as the up edge of a deck tap.
+    if (!ctx->deck.open) updatePointerWake(ctx, &f);
+    if (d->open) {
+        clearHotState(ctx);
+        ctx->pointerAwake = 1;
+        if (ctx->deck.open) {
+            if (!aimFullyTracked((unsigned)head.locationFlags)) f.headValid = 0;
+            pointDeck(ctx, &f);
+        }
+        else pointDiagnostics(ctx, &f);
+        handBack(env, ctx, out, outArr);
+        return;
+    }
     pickPointingSource(ctx, &f);
     clearHotState(ctx);
     updateHintOpening(ctx, &f);
+    if (movePanel(ctx, &f)) {
+        ctx->beamVisible = ctx->buttonsDown = 0;
+        out[IN_HIT] = 0;
+        writeInputPose(ctx, out);
+        handBack(env, ctx, out, outArr);
+        return;
+    }
     if (ctx->pickerOpen) {
         updatePicker(ctx, &f);
     }
     else if (ctx->cogOpen) {
         updateCogPanel(ctx, &f);
+        if (d->open) {
+            diagnosticsOwnInput(ctx, out);
+            ctx->beamVisible = 0;
+            handBack(env, ctx, out, outArr);
+            return;
+        }
     }
     else if (ctx->exitConfirmOpen) {
         updateExitPrompt(ctx, &f);
@@ -3661,11 +4385,24 @@ Java_com_limelight_binding_video_XrRenderer_nativeUpdateInput(JNIEnv* env, jobje
         updateKofiSheet(ctx, &f);
     }
     else {
+        if (ctx->desktop.slot && f.hand >= 0 && ctx->grabMode == GRAB_NONE &&
+                (onFurniture(f.hover) || f.hover == HOVER_CORNER)) {
+            desktopSelect(ctx, f.region[f.hand]);
+            f.height = ctx->screenWidth * videoAspect(ctx);
+            f.curved = effectiveCurvature(ctx) > 0.01f && ctx->cylinderSupported;
+        }
         updateFurniture(ctx, &f);
     }
+    typeWithHands(ctx, &f);
     dismissKeyboard(ctx, &f);
     // Gamepad mode just came on, from the switch, the bar or the Display tab
     padPutPanelsAway(ctx, out);
+    if (ctx->motionMode && (ctx->profileKind[0] == PROFILE_CONTROLLER ||
+            ctx->profileKind[1] == PROFILE_CONTROLLER)) {
+        releaseInput(ctx, out);
+        handBack(env, ctx, out, outArr);
+        return;
+    }
     logInputSnapshot(ctx, &f);
 
     // Where the handle is clear of the picture, so a trigger press there cannot
@@ -3675,7 +4412,7 @@ Java_com_limelight_binding_video_XrRenderer_nativeUpdateInput(JNIEnv* env, jobje
     applyGrab(ctx, f.aimPoses, f.aimValid, f.grab, f.hand, f.hover, ctx->hoverCorner,
               offPicture, f.height, f.curved);
     f.screenPose = ctx->screenPose;
-    f.height = ctx->screenWidth * (float)ctx->videoHeight / (float)ctx->videoWidth;
+    f.height = ctx->screenWidth * videoAspect(ctx);
     f.radius = ctx->screenRadius;
     f.bar = barFrame(ctx);
 
@@ -3702,13 +4439,14 @@ Java_com_limelight_binding_video_XrRenderer_nativeUpdateInput(JNIEnv* env, jobje
             ? (ctx->grabByGaze || ctx->grabHand == SRC_GAZE) : f.hand == SRC_GAZE;
 
     if (ctx->grabMode != GRAB_NONE) {
+        out[IN_HIT] = 0.0f;
         beamToHandle(ctx, &f);
         writeInputPose(ctx, out);
         handBack(env, ctx, out, outArr);
         return;
     }
 
-    if (!ctx->pointerOn) {
+    if (!ctx->pointerOn || ctx->motionMode || (!ctx->padMode && ctx->pointerBlocked)) {
         // The ray still shows on the handles and the grid, so the screen can
         // be tidied and the environment changed with the mouse switched off
         if (f.hand >= 0 && f.hover != HOVER_NONE && f.hover != HOVER_SCREEN) {
@@ -3722,7 +4460,8 @@ Java_com_limelight_binding_video_XrRenderer_nativeUpdateInput(JNIEnv* env, jobje
 
     // The bar, the button and the picker all sit off the picture, so pointing
     // at them must not drag the host cursor to the edge
-    int hit = (f.hover == HOVER_SCREEN || f.hover == HOVER_CORNER) && f.hand != SRC_GAZE;
+    int hit = ctx->desktop.slot ? f.hover == HOVER_SCREEN
+            : (f.hover == HOVER_SCREEN || f.hover == HOVER_CORNER) && f.hand != SRC_GAZE;
     if ((f.hover == HOVER_BAR || f.hover == HOVER_ENVBUTTON || f.hover == HOVER_PICKER
             || f.hover == HOVER_HINT || f.hover == HOVER_HALO || f.hover == HOVER_COGBUTTON
             || f.hover == HOVER_COGPANEL || f.hover == HOVER_KBBUTTON
@@ -3733,7 +4472,19 @@ Java_com_limelight_binding_video_XrRenderer_nativeUpdateInput(JNIEnv* env, jobje
             && f.headValid && f.hand >= 0) {
         beamToFurniture(ctx, &f);
     }
+    // A controller on the picture takes precedence. Away from the picture
+    // its trigger can click the head target, but never through a panel.
+    if (ctx->desktop.slot && f.hover == HOVER_CORNER && f.hand >= 0) beamToFurniture(ctx, &f);
     sendPointer(ctx, &f, hit);
+    if (panelUp(ctx)) {
+        out[IN_HIT] = 0.0f;
+    }
+    hit = hit || (out[IN_HIT] != 0.0f && f.hover == HOVER_NONE);
+    if (ctx->secondaryHand >= 0 && !ctx->padMode && !panelUp(ctx) && !ctx->padPutAway
+            && ctx->profileKind[ctx->secondaryHand] == PROFILE_CONTROLLER) {
+        if (!ctx->secondaryHeld) ctx->secondaryBlocked = 0;
+        out[IN_SECONDARY] = ctx->secondaryBlocked ? 0 : ctx->secondaryHeld;
+    }
     updateButtons(ctx, &f, hit);
     updateScroll(ctx, &f, hit);
     beamIntoRoom(ctx, &f);
@@ -3753,7 +4504,9 @@ Java_com_limelight_binding_video_XrRenderer_nativeSetRumble(JNIEnv* env, jobject
     if (ctx == NULL) {
         return;
     }
+    if (!ctx->play.armed || !ctx->padAttached) return;
     padRumbleAsk(&ctx->rumble, lowMotor, highMotor);
+    for (int i = 0; i < 2; i++) ctx->rumble.want[i] *= ctx->padProfile.vibration[i];
     int on = ctx->rumble.want[HAND_LEFT] > 0.0f || ctx->rumble.want[HAND_RIGHT] > 0.0f;
     if (on && !ctx->rumbleOn) {
         ctx->rumblePulses = 0;

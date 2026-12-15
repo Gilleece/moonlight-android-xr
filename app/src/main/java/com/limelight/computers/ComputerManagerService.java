@@ -1,5 +1,7 @@
 package com.limelight.computers;
 
+import com.limelight.wired.WiredLink;
+import com.limelight.wired.StreamRoute;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.StringReader;
@@ -116,7 +118,7 @@ public class ComputerManagerService extends Service {
         }
 
         // If it's online, update our persistent state
-        if (details.state == ComputerDetails.State.ONLINE) {
+        if (details.state == ComputerDetails.State.ONLINE && !(details.activeAddress instanceof StreamRoute)) {
             ComputerDetails existingComputer = dbManager.getComputerByUUID(details.uuid);
 
             // Check if it's in the database because it could have been
@@ -472,6 +474,9 @@ public class ComputerManagerService extends Service {
         // We cannot use runPoll() here because it will attempt to persist the state of the machine
         // in the database, which would be bad because we don't have our pinned cert loaded yet.
         if (pollComputer(fakeDetails)) {
+            // A parallel LAN advertisement must not replace the temporary
+            // USB route or copy a USB adapter address into the saved PC.
+            if (WiredLink.get(fakeDetails.uuid) != null) return false;
             // See if we have record of this PC to pull its pinned cert
             synchronized (pollingTuples) {
                 for (PollingTuple tuple : pollingTuples) {
@@ -701,7 +706,18 @@ public class ComputerManagerService extends Service {
     private boolean pollComputer(ComputerDetails details) throws InterruptedException {
         // Poll all addresses in parallel to speed up the process
         LimeLog.info("Starting parallel poll for "+details.name+" ("+details.localAddress +", "+details.remoteAddress +", "+details.manualAddress+", "+details.ipv6Address+")");
-        ComputerDetails polledDetails = parallelPollPc(details);
+        WiredLink link = WiredLink.get(details.uuid);
+        ComputerDetails polledDetails;
+        if (link == null) {
+            polledDetails = parallelPollPc(details);
+            if (WiredLink.get(details.uuid) != null) return false;
+        } else {
+            StreamRoute route = link.usb();
+            if (route == null || details.serverCert == null) return false;
+            polledDetails = link.poll(route);
+            link.polled(route, polledDetails != null);
+            if (route != link.usb()) return false;
+        }
         LimeLog.info("Parallel poll for "+details.name+" returned address: "+details.activeAddress);
 
         if (polledDetails != null) {
@@ -746,6 +762,7 @@ public class ComputerManagerService extends Service {
                     LimeLog.info("Resetting PC state for new available network");
                     synchronized (pollingTuples) {
                         for (PollingTuple tuple : pollingTuples) {
+                            if (tuple.computer.activeAddress instanceof StreamRoute) continue;
                             tuple.computer.state = ComputerDetails.State.UNKNOWN;
                             if (listener != null) {
                                 listener.notifyComputerUpdated(tuple.computer);
@@ -759,6 +776,7 @@ public class ComputerManagerService extends Service {
                     LimeLog.info("Offlining PCs due to network loss");
                     synchronized (pollingTuples) {
                         for (PollingTuple tuple : pollingTuples) {
+                            if (tuple.computer.activeAddress instanceof StreamRoute) continue;
                             tuple.computer.state = ComputerDetails.State.OFFLINE;
                             if (listener != null) {
                                 listener.notifyComputerUpdated(tuple.computer);
@@ -797,10 +815,11 @@ public class ComputerManagerService extends Service {
     }
 
     public class ApplistPoller {
-        private Thread thread;
+        private volatile Thread thread;
         private final ComputerDetails computer;
         private final Object pollEvent = new Object();
         private boolean receivedAppList = false;
+        private boolean refreshRequested;
 
         public ApplistPoller(ComputerDetails computer) {
             this.computer = computer;
@@ -808,6 +827,7 @@ public class ComputerManagerService extends Service {
 
         public void pollNow() {
             synchronized (pollEvent) {
+                refreshRequested = true;
                 pollEvent.notify();
             }
         }
@@ -815,21 +835,17 @@ public class ComputerManagerService extends Service {
         private boolean waitPollingDelay() {
             try {
                 synchronized (pollEvent) {
-                    if (receivedAppList) {
-                        // If we've already reported an app list successfully,
-                        // wait the full polling period
-                        pollEvent.wait(APPLIST_POLLING_PERIOD_MS);
+                    // A refresh during a request should run as soon as that request finishes.
+                    if (!refreshRequested) {
+                        pollEvent.wait(receivedAppList ? APPLIST_POLLING_PERIOD_MS : APPLIST_FAILED_POLLING_RETRY_MS);
                     }
-                    else {
-                        // If we've failed to get an app list so far, retry much earlier
-                        pollEvent.wait(APPLIST_FAILED_POLLING_RETRY_MS);
-                    }
+                    refreshRequested = false;
                 }
             } catch (InterruptedException e) {
                 return false;
             }
 
-            return thread != null && !thread.isInterrupted();
+            return thread == Thread.currentThread() && !Thread.currentThread().isInterrupted();
         }
 
         private PollingTuple getPollingTuple(ComputerDetails details) {
@@ -844,7 +860,7 @@ public class ComputerManagerService extends Service {
             return null;
         }
 
-        public void start() {
+        public void start(Runnable onFailure) {
             thread = new Thread() {
                 @Override
                 public void run() {
@@ -884,6 +900,7 @@ public class ComputerManagerService extends Service {
                                 appList = http.getAppListRaw();
                             }
 
+                            if (thread != this) return;
                             List<NvApp> list = NvHTTP.getAppListByReader(new StringReader(appList));
                             if (list.isEmpty()) {
                                 LimeLog.warning("Empty app list received from "+computer.uuid);
@@ -921,12 +938,12 @@ public class ComputerManagerService extends Service {
                             else if (appList.isEmpty()) {
                                 LimeLog.warning("Null app list received from "+computer.uuid);
                             }
-                        } catch (IOException e) {
-                            e.printStackTrace();
-                        } catch (XmlPullParserException e) {
+                        } catch (IOException | XmlPullParserException e) {
+                            if (thread != this) return;
+                            onFailure.run();
                             e.printStackTrace();
                         }
-                    } while (waitPollingDelay());
+                    } while (thread == this && waitPollingDelay());
                 }
             };
             thread.setName("App list polling thread for " + computer.name);

@@ -83,8 +83,8 @@ typedef struct {
     XrCompositionLayerQuad glow;
     // The glow's shape round a curved picture, in the quad's place
     XrCompositionLayerCylinderKHR glowCylinder;
-    XrCompositionLayerQuad video[2];
-    XrCompositionLayerCylinderKHR cylinder[2];
+    XrCompositionLayerQuad video[DESKTOP_MAX];
+    XrCompositionLayerCylinderKHR cylinder[DESKTOP_MAX];
     // The stereo picture as one projection layer, in place of the two eyes on
     // the runtime that loses passthrough under them
     XrCompositionLayerProjection videoProj;
@@ -387,8 +387,8 @@ static void addRoomLayer(XrCtx* ctx, const FrameView* view, FrameLayers* layers)
             projView->subImage.swapchain = ctx->roomSwapchain;
             projView->subImage.imageRect.offset.x = eye * ctx->roomEyeWidth;
             projView->subImage.imageRect.offset.y = 0;
-            projView->subImage.imageRect.extent.width = ctx->roomEyeWidth;
-            projView->subImage.imageRect.extent.height = ctx->roomEyeHeight;
+            projView->subImage.imageRect.extent.width = ctx->roomDrawWidth;
+            projView->subImage.imageRect.extent.height = ctx->roomDrawHeight;
             projView->subImage.imageArrayIndex = 0;
         }
         pushLayer(ctx, layers, room);
@@ -489,15 +489,33 @@ static void addVideoLayers(XrCtx* ctx, const FrameView* view, FrameLayers* layer
         addVideoProjectionLayer(ctx, layers);
         return;
     }
-    for (int eye = 0; eye < viewCount; eye++) {
+    // Split only the mono image. On a stereo transition the previous
+    // projection may still be live until the flat redraw succeeds.
+    int split = ctx->desktop.slot && viewCount == 1;
+    int count = split ? desktopCount(ctx->desktop.slot) : viewCount;
+    for (int eye = 0; eye < count; eye++) {
         XrSwapchainSubImage subImage;
         subImage.swapchain = ctx->swapchain;
         // Which half each eye sees and the crop at the seam, shared with the
         // projection layer's pass so the two can never disagree
         int x;
         int w;
-        videoEyeRect(ctx->videoWidth, view->stereo, viewCount, view->eyeSwap,
-                     ctx->seamInset ? SEAM_INSET_TEXELS : 0, eye, &x, &w);
+        XrPosef pose = view->screenPose;
+        float width = view->screenWidth, height = view->screenHeight, radius = ctx->screenRadius;
+        int curved = view->screenCurved;
+        if (split) {
+            DesktopRegion r = screenRegion(ctx, desktopIndex(&ctx->desktop, eye));
+            x = r.x;
+            w = r.pixels;
+            pose = r.screen.pose;
+            width = r.screen.width;
+            height = r.height;
+            radius = r.screen.radius;
+            curved = r.curved;
+        } else {
+            videoEyeRect(ctx->videoWidth, view->stereo, viewCount, view->eyeSwap,
+                         ctx->seamInset ? SEAM_INSET_TEXELS : 0, eye, &x, &w);
+        }
         subImage.imageRect.offset.x = x;
         subImage.imageRect.offset.y = 0;
         subImage.imageRect.extent.width = w;
@@ -507,41 +525,42 @@ static void addVideoLayers(XrCtx* ctx, const FrameView* view, FrameLayers* layer
         XrEyeVisibility visibility = viewCount == 1 ? XR_EYE_VISIBILITY_BOTH :
                 (eye == 0 ? XR_EYE_VISIBILITY_LEFT : XR_EYE_VISIBILITY_RIGHT);
 
-        if (view->curve > 0.01f && ctx->cylinderSupported) {
+        XrCompositionLayerFlags flags = (ctx->cornerRadius > 0 || ctx->edgeless || ctx->greenKey)
+                ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT : 0;
+        if (curved) {
             XrCompositionLayerCylinderKHR* cyl = &layers->cylinder[eye];
             memset(cyl, 0, sizeof(*cyl));
+            cyl->layerFlags = flags;
             cyl->type = XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR;
             cyl->next = layers->settingsChain;
             // Radius runs from 4x distance (slightly curved) down to the
             // distance itself (wrapped around the viewer) as curvature rises
-            float radius = ctx->screenRadius;
             cyl->eyeVisibility = visibility;
             cyl->subImage = subImage;
             cyl->space = view->space;
             // The layer pose is the axis, which sits a radius behind the
             // surface the placement tracks
             Vec3 axisLocal = { 0.0f, 0.0f, radius };
-            cyl->pose = poseOffset(view->screenPose, axisLocal);
+            cyl->pose = poseOffset(pose, axisLocal);
             cyl->radius = radius;
             // Under a full turn, or the runtime can refuse the frame. The
             // aspect ratio holds, so a picture that would wrap further comes
             // out smaller rather than squashed.
-            cyl->centralAngle = cylinderAngle(view->screenWidth, radius);
-            cyl->aspectRatio = 1.0f / view->aspect;
-            int clamped = cyl->centralAngle < view->screenWidth / radius;
+            cyl->centralAngle = cylinderAngle(width, radius);
+            cyl->aspectRatio = width / height;
+            int clamped = cyl->centralAngle < width / radius;
             if (eye == 0 && clamped != ctx->cylinderClampSaid) {
                 ctx->cylinderClampSaid = clamped;
                 LOGI("screen cylinder %.2f rad, %s %.2f rad at %.0f percent size",
-                     view->screenWidth / radius, clamped ? "held to" : "back to",
-                     cyl->centralAngle, 100.0f * cylinderFit(view->screenWidth, radius));
+                     width / radius, clamped ? "held to" : "back to",
+                     cyl->centralAngle, 100.0f * cylinderFit(width, radius));
             }
             pushLayer(ctx, layers, cyl);
         }
         else {
             XrCompositionLayerQuad* quad = &layers->video[eye];
-            quadLayer(quad, layers->settingsChain, 0, ctx->swapchain, ctx->videoWidth,
-                      ctx->videoHeight, view->space, view->screenPose, view->screenWidth,
-                      view->screenHeight);
+            quadLayer(quad, layers->settingsChain, flags, ctx->swapchain, ctx->videoWidth,
+                      ctx->videoHeight, view->space, pose, width, height);
             quad->eyeVisibility = visibility;
             quad->subImage = subImage;
             pushLayer(ctx, layers, quad);
@@ -759,8 +778,7 @@ static void addBarButtonLayers(XrCtx* ctx, const FrameView* view, FrameLayers* l
     // head aim can act, so it is never a button that does nothing.
     if (ctx->aimButtonReady && view->barArea && headAimCanAct(ctx)) {
         addBarButton(ctx, view, layers, &layers->aimButton,
-                     BTN_CELL_AIM + (headAimSwitchOn(ctx->headAimSetting,
-                                                     ctx->headAimFlipped) ? 1 : 0),
+                     BTN_CELL_AIM + (headControlOn(ctx) ? 1 : 0),
                      BAR_SLOT_AIM, ctx->aimButtonHot, NULL);
     }
 
@@ -946,7 +964,8 @@ static void addCogLayers(XrCtx* ctx, const FrameView* view, FrameLayers* layers)
     int art = cogArt(ctx);
     int face = cogFace(ctx);
     float level = ctx->panelFades[FADE_COG].level;
-    if (level > 0.0f && showCogArt(ctx, art)) {
+    Diagnostics* d = &ctx->diagnostics;
+    if (level > 0.0f && (d->open ? d->ready : showCogArt(ctx, art))) {
         quadLayer(&layers->cogPanel, fadeNext(ctx, layers, FADE_COG, 1, level),
                   XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT,
                   ctx->cogPanelSwapchain, COG_TEX_W, COG_TEX_H, view->space,
@@ -964,6 +983,36 @@ static void addCogLayers(XrCtx* ctx, const FrameView* view, FrameLayers* layers)
                       ctx->cogClockSwapchain, COG_CLOCK_TEX_W, COG_CLOCK_TEX_H, view->space,
                       poseOffset(ctx->cogPose, local), stripW, stripH);
             pushLayer(ctx, layers, &layers->cogClock);
+        }
+
+        // One reusable sheet, with the same hover ring and layer budget.
+        if (d->open) {
+            if (ctx->outlineReady && d->hover) {
+                int top = d->hover < DIAG_PREV;
+                int w = top ? DIAG_TAB_W : DIAG_BUTTON_W;
+                int x = DIAG_X + w * (d->hover - (top ? DIAG_VIDEO : DIAG_PREV));
+                if (d->hover == DIAG_CLOSE) w = COG_TEX_W - DIAG_X - x;
+                int y = top ? DIAG_TOP : DIAG_BOTTOM;
+                int h = DIAG_H;
+                if (ctx->deck.open) {
+                    const int* r = ctx->deck.rects + (d->hover - 1) * DECK_STRIDE;
+                    int inset = ctx->deck.press.target ? 5 : 0;
+                    x = r[0] + inset;
+                    y = r[1] + inset;
+                    w = r[2] - 2 * inset;
+                    h = r[3] - 2 * inset;
+                }
+                float u = (x + w * .5f) / COG_TEX_W;
+                float v = (y + h * .5f) / COG_TEX_H;
+                Vec3 local = {(u - .5f) * ctx->cogW, (.5f - v) * ctx->cogH, .004f};
+                XrCompositionLayerQuad* mark = &layers->cogMark[COG_OPTION_COUNT];
+                quadLayer(mark, layers->settingsChain, XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT,
+                          ctx->outlineSwapchain, OUTLINE_TEX, OUTLINE_TEX, view->space,
+                          poseOffset(ctx->cogPose, local), w * ctx->cogW / COG_TEX_W,
+                          h * ctx->cogH / COG_TEX_H);
+                pushLayer(ctx, layers, mark);
+            }
+            return;
         }
 
         // The cells are drawn into the texture, so what is chosen and what is
@@ -992,7 +1041,7 @@ static void addCogLayers(XrCtx* ctx, const FrameView* view, FrameLayers* layers)
                            ctx->cogHoverCell, cogOptionCells(option), 1.12f);
             }
         }
-        else if ((face == COG_FACE_ROOM || face == COG_TAB_3D) && ctx->outlineReady) {
+        else if ((face == COG_FACE_ROOM || face == COG_TAB_3D || face == COG_TAB_DESKTOP) && ctx->outlineReady) {
             // The Room and 3D tabs mix cells with tracks. Each live row of
             // cells rings the one in force, where there is one: the presets
             // ring none once the depth track is dragged off all three.
@@ -1005,13 +1054,13 @@ static void addCogLayers(XrCtx* ctx, const FrameView* view, FrameLayers* layers)
                 int cell = cogCellInForce(ctx, face, row);
                 if (cell >= 0) {
                     addCogRing(ctx, view, layers, &layers->cogMark[marks++], face, row, cell,
-                               cogRowCells(face, row), 1.0f);
+                               cogRowCells(ctx, face, row), 1.0f);
                 }
             }
             int hoverRow = ctx->cogHoverSlider;
             if (hoverRow >= 0 && !cogRowIsTrack(face, hoverRow) && ctx->cogHoverCell >= 0) {
                 addCogRing(ctx, view, layers, &layers->cogMark[COG_OPTION_COUNT], face,
-                           hoverRow, ctx->cogHoverCell, cogRowCells(face, hoverRow), 1.12f);
+                           hoverRow, ctx->cogHoverCell, cogRowCells(ctx, face, hoverRow), 1.12f);
             }
         }
 
@@ -1273,9 +1322,10 @@ static void addPointerLayers(XrCtx* ctx, const FrameView* view, FrameLayers* lay
 // tests it: a press aimed through it lands on whatever is behind. It shows
 // while the notice it was drawn for is the one up, and fades out after.
 static void addToastLayer(XrCtx* ctx, FrameLayers* layers, int64_t now) {
-    int shown = ctx->toastArtReady && noticeShowing(&ctx->notices, now)
-            && ctx->toastDrawnKind == ctx->notices.current.kind
-            && ctx->toastDrawnArg == ctx->notices.current.arg;
+    int shown = ctx->toastArtReady && (ctx->toastDrawnKind == TOAST_RECOVERY ||
+            (noticeShowing(&ctx->notices, now)
+             && ctx->toastDrawnKind == ctx->notices.current.kind
+             && ctx->toastDrawnArg == ctx->notices.current.arg));
     fadeStep(&ctx->toastFade, shown, now, ctx->fadeNs, ctx->colorScaleSupported);
     float level = ctx->toastFade.level;
     if (level <= 0.0f || !ctx->toastArtReady) {
@@ -1455,7 +1505,7 @@ static int isVideoLayer(const FrameLayers* layers, const XrCompositionLayerBaseH
     if (layer == (const XrCompositionLayerBaseHeader*)&layers->videoProj) {
         return 1;
     }
-    for (int eye = 0; eye < 2; eye++) {
+    for (int eye = 0; eye < DESKTOP_MAX; eye++) {
         if (layer == (const XrCompositionLayerBaseHeader*)&layers->video[eye]
                 || layer == (const XrCompositionLayerBaseHeader*)&layers->cylinder[eye]) {
             return 1;
@@ -1544,7 +1594,7 @@ static void describeLayers(const FrameLayers* layers, int alpha, char* out, size
     }
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_com_limelight_binding_video_XrRenderer_nativeEndFrame(JNIEnv* env, jobject thiz, jlong handle,
                                                            jboolean newFrame, jfloatArray texMatrixArr,
                                                            jfloat distance, jfloat quadWidth,
@@ -1553,9 +1603,11 @@ Java_com_limelight_binding_video_XrRenderer_nativeEndFrame(JNIEnv* env, jobject 
                                                            jboolean passthrough) {
     XrCtx* ctx = (XrCtx*)(intptr_t)handle;
     if (ctx == NULL) {
-        return;
+        return JNI_FALSE;
     }
+    int drew = 0;
 
+    if (ctx->greenKey && ctx->passthrough != passthrough) ctx->warpRedraw = 1;
     ctx->passthrough = passthrough;
     ctx->prefCurvature = curvature;
     pollCaptureRequest(ctx);
@@ -1599,12 +1651,13 @@ Java_com_limelight_binding_video_XrRenderer_nativeEndFrame(JNIEnv* env, jobject 
     // A switch of the 3D redraws the frame already latched, since the decoder
     // sends nothing while the picture stands still
     int redraw = ctx->warpRedraw && ctx->everRendered;
-    if ((newFrame || redraw) && ctx->shouldRender) {
+    if ((newFrame || redraw || ctx->videoFramePending) && ctx->shouldRender) {
         int64_t startNs = nowNs();
 
         float texMatrix[16];
         (*env)->GetFloatArrayRegion(env, texMatrixArr, 0, 16, texMatrix);
         renderVideoFrame(ctx, texMatrix, separation);
+        drew = !ctx->videoFramePending;
 
         int64_t elapsed = nowNs() - startNs;
         ctx->statFrames++;
@@ -1616,7 +1669,8 @@ Java_com_limelight_binding_video_XrRenderer_nativeEndFrame(JNIEnv* env, jobject 
         // The glow's level or switch moved with nothing new from the decoder
         float texMatrix[16];
         (*env)->GetFloatArrayRegion(env, texMatrixArr, 0, 16, texMatrix);
-        redrawGlow(ctx, texMatrix);
+        float crop[16];
+        redrawGlow(ctx, videoInputMatrix(ctx->stereoMode, ctx->drawnEyes, 0, texMatrix, crop));
         LOGI("glow redrawn on a still picture at %.2f", ctx->glowDrawnLevel);
     }
     // The controller models on every frame, a new picture or not, since a
@@ -1627,7 +1681,7 @@ Java_com_limelight_binding_video_XrRenderer_nativeEndFrame(JNIEnv* env, jobject 
     }
 
     FrameView view;
-    view.aspect = (float)ctx->videoHeight / (float)ctx->videoWidth;
+    view.aspect = videoAspect(ctx);
     view.stereo = ctx->stereoMode != DEPTH_MODE_OFF;
     int roomStyle = roomEffective(ctx);
     view.roomOn = roomStyle > 0;
@@ -1644,7 +1698,7 @@ Java_com_limelight_binding_video_XrRenderer_nativeEndFrame(JNIEnv* env, jobject 
     // The panel's curve, if it has one, so a reseed keeps the curve in force
     // rather than snapping back to the preference
     view.curve = effectiveCurvature(ctx);
-    int reseeded = updatePlacement(ctx, distance, quadWidth, view.curve);
+    int reseeded = !ctx->desktop.slot && updatePlacement(ctx, distance, quadWidth, view.curve);
     // Then the wall has the last word on where the picture is, and a picture
     // flat on a wall is flat
     applyRoomPlacement(ctx, roomStyle, view.aspect, reseeded);
@@ -1725,6 +1779,15 @@ Java_com_limelight_binding_video_XrRenderer_nativeEndFrame(JNIEnv* env, jobject 
         addExitPromptLayer(ctx, &view, &layers);
         addPickerLayers(ctx, &view, &layers);
         addCogLayers(ctx, &view, &layers);
+        if (ctx->wristVisible && ctx->cogClockReady && !ctx->cogOpen &&
+                ctx->panelFades[FADE_COG].level <= 0.0f) {
+            const float width = 0.18f;
+            quadLayer(&layers.cogClock, layers.settingsChain,
+                      XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT,
+                      ctx->cogClockSwapchain, COG_CLOCK_TEX_W, COG_CLOCK_TEX_H,
+                      view.space, ctx->wristPose, width, width * COG_CLOCK_TEX_H / COG_CLOCK_TEX_W);
+            pushLayer(ctx, &layers, &layers.cogClock);
+        }
         addReportLayer(ctx, &view, &layers);
         addHandHintLayers(ctx, &view, &layers);
         addKofiLayers(ctx, &view, &layers);
@@ -1732,11 +1795,12 @@ Java_com_limelight_binding_video_XrRenderer_nativeEndFrame(JNIEnv* env, jobject 
         addModelLayer(ctx, &layers);
         addPointerLayers(ctx, &view, &layers);
     }
-    // Over everything in the scene, since it hangs off the eyes, but under
-    // the splash, which keeps it back until it has gone
-    addToastLayer(ctx, &layers, frameNs);
-    // Last, so it is in front of everything
+    // Recovery must remain readable even if the network went away during
+    // the splash or the runtime has no room for an ordinary notice.
+    int recovering = ctx->toastDrawnKind == TOAST_RECOVERY;
+    if (!recovering) addToastLayer(ctx, &layers, frameNs);
     addSplashLayers(ctx, &layers, frameNs);
+    if (recovering) addToastLayer(ctx, &layers, frameNs);
 
     // The Room tab at its fullest, with a room, the glow, the stats and the
     // ray all up, is a layer past the Pico's sixteen, two with the toast, and
@@ -1751,7 +1815,8 @@ Java_com_limelight_binding_video_XrRenderer_nativeEndFrame(JNIEnv* env, jobject 
     // it is: a press off the panel closes it the way pressing the button
     // would. Then the clock over the panel, which the stats can show as well.
     if (layers.count > (uint32_t)ctx->maxLayerCount) {
-        dropLayer(&layers, &layers.toast);
+        if (recovering) dropLayer(&layers, &layers.overlay);
+        else dropLayer(&layers, &layers.toast);
     }
     if (layers.count > (uint32_t)ctx->maxLayerCount) {
         dropLayer(&layers, &layers.models);
@@ -1764,6 +1829,16 @@ Java_com_limelight_binding_video_XrRenderer_nativeEndFrame(JNIEnv* env, jobject 
     }
     if (layers.count > (uint32_t)ctx->maxLayerCount) {
         dropLayer(&layers, &layers.cogClock);
+    }
+
+    // Three mono regions can cost one more layer than stereo. Keep every
+    // region, the actual controls and the recovery notice ahead of glow.
+    if (ctx->desktop.slot && layers.count > (uint32_t)ctx->maxLayerCount) {
+        dropLayer(&layers, &layers.glow);
+        dropLayer(&layers, &layers.glowCylinder);
+    }
+    if (ctx->desktop.slot && layers.count > (uint32_t)ctx->maxLayerCount) {
+        dropLayer(&layers, &layers.overlay);
     }
 
     // Said once and only once, since a frame that crowds the limit is usually
@@ -1797,4 +1872,6 @@ Java_com_limelight_binding_video_XrRenderer_nativeEndFrame(JNIEnv* env, jobject 
         LOGEV("first alpha blend frame: xrEndFrame %d %s", ended, xrResultName(ended));
     }
     displayFrameEnded(ctx);
+    // A video draw, independent of repeat layer submissions and scanout.
+    return drew ? JNI_TRUE : JNI_FALSE;
 }

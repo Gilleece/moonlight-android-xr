@@ -17,7 +17,16 @@
 
     <!-- Application theme. -->
     <style name="AppTheme" parent="AppBaseTheme">
-        <!-- All customizations that are NOT specific to a particular API-level can go here. -->
+        <item name="android:windowBackground">@drawable/moon_sky</item>
+        <item name="android:colorBackground">@color/moon_navy</item>
+        <item name="android:colorAccent">@color/moon_lavender</item>
+        <item name="android:colorPrimary">@color/moon_surface</item>
+        <item name="android:colorPrimaryDark">@color/moon_navy</item>
+        <item name="android:colorControlActivated">@color/moon_lavender</item>
+        <item name="android:colorControlNormal">@color/moon_slate</item>
+        <item name="android:colorControlHighlight">@color/moon_line</item>
+        <item name="android:colorButtonNormal">@color/moon_active</item>
+        <item name="android:alertDialogTheme">@style/MoonDialog</item>
         <item name="android:windowActionBar">false</item>
         <item name="android:windowNoTitle">true</item>
     </style>
@@ -29,7 +38,9 @@
 
     <!-- Stream activity theme -->
     <style name="StreamTheme" parent="StreamBaseTheme">
-        <!-- All customizations that are NOT specific to a particular API-level can go here. -->
+        <!-- Keep the API-specific stream background and limit styling to controls. -->
+        <item name="android:colorAccent">@color/moon_lavender</item>
+        <item name="android:alertDialogTheme">@style/MoonDialog</item>
         <item name="android:windowActionBar">false</item>
         <item name="android:windowNoTitle">true</item>
     </style>

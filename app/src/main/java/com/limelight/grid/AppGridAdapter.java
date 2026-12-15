@@ -9,6 +9,11 @@ import android.widget.TextView;
 
 import com.limelight.AppView;
 import com.limelight.LimeLog;
+import com.limelight.launcher.Library;
+import com.limelight.nvstream.http.NvApp;
+import com.limelight.preferences.StreamProfile;
+import com.limelight.preferences.XrProfile;
+import com.limelight.ui.MoonColors;
 import com.limelight.R;
 import com.limelight.grid.assets.CachedAppAssetLoader;
 import com.limelight.grid.assets.DiskAssetLoader;
@@ -17,10 +22,6 @@ import com.limelight.grid.assets.NetworkAssetLoader;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.preferences.PreferenceConfiguration;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -32,45 +33,41 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
 
     private final ComputerDetails computer;
     private final String uniqueId;
-    private final boolean showHiddenApps;
+    public interface Actions {
+        void toggleFavourite(int id);
+        void editProfile(NvApp app);
+    }
+
+    private final Actions actions;
+    private Library library;
 
     private CachedAppAssetLoader loader;
-    private Set<Integer> hiddenAppIds = new HashSet<>();
-    private ArrayList<AppView.AppObject> allApps = new ArrayList<>();
-
-    public AppGridAdapter(Context context, PreferenceConfiguration prefs, ComputerDetails computer, String uniqueId, boolean showHiddenApps) {
+    public AppGridAdapter(Context context, PreferenceConfiguration prefs, ComputerDetails computer, String uniqueId, Actions actions) {
         super(context, getLayoutIdForPreferences(prefs));
 
         this.computer = computer;
         this.uniqueId = uniqueId;
-        this.showHiddenApps = showHiddenApps;
+        this.actions = actions;
 
         updateLayoutWithPreferences(context, prefs);
     }
 
-    public void updateHiddenApps(Set<Integer> newHiddenAppIds, boolean hideImmediately) {
-        this.hiddenAppIds.clear();
-        this.hiddenAppIds.addAll(newHiddenAppIds);
-
-        if (hideImmediately) {
-            // Reconstruct the itemList with the new hidden app set
-            itemList.clear();
-            for (AppView.AppObject app : allApps) {
-                app.isHidden = hiddenAppIds.contains(app.app.getAppId());
-
-                if (!app.isHidden || showHiddenApps) {
-                    itemList.add(app);
-                }
-            }
+    // Filtering and ordering use the per-PC library. Keep the complete
+    // server catalogue in AppView so a filter can never look like removal.
+    public void show(List<NvApp> games, Library library, Set<Integer> hidden, int running) {
+        this.library = library;
+        itemList.clear();
+        for (NvApp game : games) {
+            AppView.AppObject item = new AppView.AppObject(game);
+            item.isHidden = hidden.contains(game.getAppId());
+            item.isRunning = game.getAppId() == running;
+            itemList.add(item);
         }
-        else {
-            // Just update the isHidden state to show the correct UI indication
-            for (AppView.AppObject app : allApps) {
-                app.isHidden = hiddenAppIds.contains(app.app.getAppId());
-            }
-        }
-
         notifyDataSetChanged();
+    }
+
+    public void cache(NvApp app) {
+        loader.queueCacheLoad(app);
     }
 
     private static int getLayoutIdForPreferences(PreferenceConfiguration prefs) {
@@ -121,49 +118,25 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
         loader.freeCacheMemory();
     }
 
-    private static void sortList(List<AppView.AppObject> list) {
-        Collections.sort(list, new Comparator<AppView.AppObject>() {
-            @Override
-            public int compare(AppView.AppObject lhs, AppView.AppObject rhs) {
-                return lhs.app.getAppName().toLowerCase().compareTo(rhs.app.getAppName().toLowerCase());
-            }
-        });
-    }
-
-    public void addApp(AppView.AppObject app) {
-        // Update hidden state
-        app.isHidden = hiddenAppIds.contains(app.app.getAppId());
-
-        // Always add the app to the all apps list
-        allApps.add(app);
-        sortList(allApps);
-
-        // Add the app to the adapter data if it's not hidden
-        if (showHiddenApps || !app.isHidden) {
-            // Queue a request to fetch this bitmap into cache
-            loader.queueCacheLoad(app.app);
-
-            // Add the app to our sorted list
-            itemList.add(app);
-            sortList(itemList);
-        }
-    }
-
-    public void removeApp(AppView.AppObject app) {
-        itemList.remove(app);
-        allApps.remove(app);
-    }
-
-    @Override
-    public void clear() {
-        super.clear();
-        allApps.clear();
-    }
-
     @Override
     public void populateView(View parentView, ImageView imgView, ProgressBar prgView, TextView txtView, ImageView overlayView, AppView.AppObject obj) {
         // Let the cached asset loader handle it
         loader.populateImageView(obj.app, imgView, txtView);
+
+        int id = obj.app.getAppId();
+        TextView star = parentView.findViewById(R.id.gameStar);
+        boolean favourite = library.starred(id);
+        star.setSelected(favourite);
+        star.setText(favourite ? "★" : "☆");
+        star.setTextColor(favourite ? MoonColors.GOLD : MoonColors.WHITE);
+        star.setContentDescription(context.getString(R.string.xrl_favs) + " · " + obj);
+        star.setOnClickListener(v -> actions.toggleFavourite(id));
+        View profile = parentView.findViewById(R.id.gameProfile);
+        profile.setVisibility(XrProfile.name(computer.uuid, id) == null ? View.GONE : View.VISIBLE);
+        profile.setBackgroundResource(StreamProfile.saved(context, computer.uuid, id)
+                ? R.drawable.moon_primary : R.drawable.moon_button);
+        profile.setContentDescription(context.getString(R.string.profile_title) + " · " + obj);
+        profile.setOnClickListener(v -> actions.editProfile(obj.app));
 
         if (obj.isRunning) {
             // Show the play button overlay

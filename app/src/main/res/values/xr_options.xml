@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="xr_game_profile">Game VR profile</string>
+    <string name="xr_reset_profile">Remove game VR profile</string>
+    <string name="xr_reset_hint">Discard this game’s VR settings and follow global settings again.</string>
+    <string name="xr_options">Screen, keyboard and comfort</string>
+    <string name="xr_options_hint">Size, crop, edges, passthrough, keyboard, hands and performance</string>
+    <string name="xr_size">Set screen width and reset its position</string>
+    <string name="xr_size_hint">Desktop 2 m · Standard 3 m · Cinema 5 m. Applies outside rooms.</string>
+    <string name="xr_aspect">Screen aspect ratio</string>
+    <string name="xr_auto">Automatic</string>
+    <string name="xr_custom_aspect">Custom width:height</string>
+    <string name="xr_aspect_hint">Enter a ratio from 1:4 to 5:1, for example 21:9. Leave blank to use the preset.</string>
+    <string name="xr_crop">Crop each edge</string>
+    <string name="xr_left">Left</string>
+    <string name="xr_right">Right</string>
+    <string name="xr_top">Top</string>
+    <string name="xr_bottom">Bottom</string>
+    <string name="xr_radius">Round screen corners</string>
+    <string name="xr_edge">Edgeless screen</string>
+    <string name="xr_edge_hint">Fade the edges of the stream into the surroundings.</string>
+    <string name="xr_green">Remove green background</string>
+    <string name="xr_green_hint">Only active in passthrough. Green parts of the game will also be transparent.</string>
+    <string name="xr_glow">Smoother screen glow</string>
+    <string name="xr_glow_hint">Soften the light around the screen when glow is on.</string>
+    <string name="xr_opacity">Panel opacity</string>
+    <string name="xr_layout">Keyboard layout</string>
+    <string name="xr_layout_hint">International layouts send text. Shortcuts still use key presses. Hold a letter for accents.</string>
+    <string name="xr_wrist">Wrist glance</string>
+    <string name="xr_wrist_hint">With hand tracking on, turn your palm towards you to see time, battery and stream duration.</string>
+    <string name="xr_stability">Stabilise depth</string>
+    <string name="xr_stability_hint">Smooth small depth fluctuations on still surfaces. Only used for estimated 3D.</string>
+    <string name="xr_edges">Reduce high-contrast smearing</string>
+    <string name="xr_edges_hint">Limit stretching at steep depth changes. Can flatten detail near silhouettes.</string>
+    <string name="xr_auto_quality">Adaptive rendering quality</string>
+    <string name="xr_quality_hint">Reduce room and depth processing under sustained GPU load and restore quality when it clears.</string>
+    <string name="xr_guide">Gamepad shortcuts</string>
+    <string name="xr_guide_hint">In gamepad mode, hold left Menu and move the left stick for the D-pad. Menu + X sends Back, Menu + Y sends Guide. Tap Menu for Start.</string>
+    <string name="xr_needs_hands">Turn on hand tracking first.</string>
+    <string name="xr_needs_depth">Choose a depth model in Realtime 3D mode first.</string>
+</resources>

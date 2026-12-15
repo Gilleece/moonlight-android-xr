@@ -42,7 +42,7 @@ public class ComputerDetails {
             }
 
             AddressTuple that = (AddressTuple) obj;
-            return address.equals(that.address) && port == that.port;
+            return getClass() == that.getClass() && address.equals(that.address) && port == that.port;
         }
 
         public String toString() {
@@ -76,6 +76,9 @@ public class ComputerDetails {
     public int runningGameId;
     public String rawAppList;
     public boolean nvidiaServer;
+    public int codecMask;
+    public boolean fourK;
+    public boolean busy;
 
     public ComputerDetails() {
         // Use defaults
@@ -145,6 +148,9 @@ public class ComputerDetails {
         this.pairState = details.pairState;
         this.runningGameId = details.runningGameId;
         this.nvidiaServer = details.nvidiaServer;
+        this.codecMask = details.codecMask;
+        this.fourK = details.fourK;
+        this.busy = details.busy;
         this.rawAppList = details.rawAppList;
     }
 

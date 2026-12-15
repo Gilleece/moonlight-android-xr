@@ -9,11 +9,15 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
-/** The two depth models and the route each headset generation takes. */
+/** The depth models and the route each headset generation takes. */
 public class DepthModelSpecTest {
 
     @Test
     public void eachValuePicksItsModel() {
+        assertSame(MidasDepthSource.EDGEPAD, MidasDepthSource.specFor("edgepad"));
+        assertEquals("edgepad_512x288_fp16.tflite", MidasDepthSource.EDGEPAD.route(false).asset);
+        assertTrue(MidasDepthSource.EDGEPAD.route(false).gpu);
+        assertSame(MidasDepthSource.ZIPDEPTH.route(true), MidasDepthSource.EDGEPAD.route(true));
         assertSame(MidasDepthSource.ZIPDEPTH, MidasDepthSource.specFor("zipdepth"));
         assertSame(MidasDepthSource.MIDAS, MidasDepthSource.specFor("model"));
     }
@@ -130,7 +134,7 @@ public class DepthModelSpecTest {
     public void aGen1HeadsetOnlyOffersZipDepth() {
         assertEquals(Arrays.asList(MidasDepthSource.ZIPDEPTH),
                 MidasDepthSource.offeredSpecs(true));
-        assertEquals(Arrays.asList(MidasDepthSource.ZIPDEPTH, MidasDepthSource.MIDAS),
+        assertEquals(Arrays.asList(MidasDepthSource.EDGEPAD, MidasDepthSource.ZIPDEPTH, MidasDepthSource.MIDAS),
                 MidasDepthSource.offeredSpecs(false));
     }
 

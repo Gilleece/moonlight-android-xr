@@ -396,7 +396,27 @@ static void testTheNudge(void) {
     CHECK(dx == 0 && dy == 0);
 }
 
+static void testDesktop(void) {
+    XrPosef head = {{0,0,0,1}, {0,0,0}};
+    XrPosef screen = {{0,0,0,1}, {0,0,-3}};
+    float u, v;
+    for (int curved = 0; curved <= 1; curved++) {
+        CHECK(headPointerHit(head, screen, 3, 2, 3, curved, &u, &v));
+        CHECK_NEAR(u, 0.5, 1e-5);
+        CHECK_NEAR(v, 0.5, 1e-5);
+        head.orientation = headAt(-10, 5, 0);
+        CHECK(headPointerHit(head, screen, 3, 2, 3, curved, &u, &v));
+        CHECK(u > 0.5f && v < 0.5f);
+        head.orientation = headAt(70, 0, 0);
+        CHECK(!headPointerHit(head, screen, 3, 2, 3, curved, &u, &v));
+        head.orientation = headAt(0, 0, 0);
+        CHECK(headPointerHit(head, screen, 3, 2, 3, curved, &u, &v));
+        CHECK_NEAR(u, 0.5, 1e-5);
+    }
+}
+
 int main(void) {
+    testDesktop();
     testTheSwitch();
     testTheLanes();
     testTheWrap();

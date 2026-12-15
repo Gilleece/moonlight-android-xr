@@ -7,13 +7,19 @@
     android:paddingTop="@dimen/activity_vertical_margin"
     tools:context=".PcView" >
 
+    <include
+        layout="@layout/moon_brand"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_toEndOf="@+id/settingsButton" />
+
     <RelativeLayout
         android:id="@+id/pcFragmentContainer"
         android:layout_width="fill_parent"
         android:layout_height="wrap_content"
         android:gravity="center"
         android:layout_alignParentBottom="true"
-        android:layout_below="@+id/updateNotice"
+        android:layout_below="@+id/guideNotice"
         android:layout_alignWithParentIfMissing="true"
         android:layout_toRightOf="@+id/settingsButton"
         android:layout_toEndOf="@+id/settingsButton">
@@ -26,8 +32,8 @@
             android:layout_centerHorizontal="true">
             <ProgressBar
                 android:id="@+id/pcs_loading"
-                android:layout_width="75dp"
-                android:layout_height="75dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:indeterminate="true"/>
             <TextView
                 android:layout_width="wrap_content"
@@ -44,18 +50,26 @@
 
     </RelativeLayout>
 
+    <include
+        layout="@layout/whats_new_notice"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_alignWithParentIfMissing="true"
+        android:layout_toEndOf="@+id/settingsButton"
+        android:layout_below="@+id/updateNotice" />
+
     <!-- A newer release, see UpdateCheck. While it is gone the list keeps
          the top, through alignWithParentIfMissing above. -->
     <LinearLayout
         android:id="@+id/updateNotice"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_alignParentTop="true"
+        android:layout_below="@+id/brand"
         android:layout_toRightOf="@+id/settingsButton"
         android:layout_toEndOf="@+id/settingsButton"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:background="#1FFFFFFF"
+        android:background="@color/moon_tile"
         android:paddingLeft="16dp"
         android:paddingStart="16dp"
         android:paddingRight="4dp"
@@ -86,37 +100,40 @@
         android:layout_width="70dp"
         android:layout_height="65dp"
         android:cropToPadding="false"
-        android:scaleType="fitXY"
+        android:scaleType="fitCenter"
         android:nextFocusForward="@id/helpButton"
         android:layout_alignParentStart="true"
         android:layout_alignParentLeft="true"
         android:layout_alignParentTop="true"
+        android:contentDescription="@string/category_vr_settings"
         android:src="@drawable/ic_settings"
-        style="?android:attr/borderlessButtonStyle"/>
+        style="@style/MoonTool"/>
 
     <ImageButton
         android:id="@+id/helpButton"
         android:layout_width="70dp"
         android:layout_height="65dp"
         android:cropToPadding="false"
-        android:scaleType="fitXY"
+        android:scaleType="fitCenter"
         android:nextFocusForward="@id/manuallyAddPc"
         android:layout_alignParentStart="true"
         android:layout_alignParentLeft="true"
         android:layout_below="@id/settingsButton"
+        android:contentDescription="@string/category_help"
         android:src="@drawable/ic_help"
-        style="?android:attr/borderlessButtonStyle"/>
+        style="@style/MoonTool"/>
 
     <ImageButton
         android:id="@+id/manuallyAddPc"
         android:layout_width="70dp"
         android:layout_height="65dp"
         android:cropToPadding="false"
-        android:scaleType="fitXY"
+        android:scaleType="fitCenter"
         android:layout_alignParentStart="true"
         android:layout_alignParentLeft="true"
         android:layout_below="@id/helpButton"
+        android:contentDescription="@string/title_add_pc"
         android:src="@drawable/ic_add"
-        style="?android:attr/borderlessButtonStyle"/>
+        style="@style/MoonTool"/>
 
 </RelativeLayout>

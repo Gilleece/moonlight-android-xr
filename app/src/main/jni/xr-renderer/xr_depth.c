@@ -429,7 +429,11 @@ static const float* depthTauMap(XrCtx* ctx, const float* output, int count, int6
     float alpha = seed ? 1.0f
                        : depthTauAlpha((float)(now - ctx->depthTauNs) / 1e9f,
                                        (float)tauMs / 1000.0f);
-    depthTauBlend(ctx->depthTau, output, count, alpha, seed);
+    if (!seed && ctx->stabiliseDepth && ctx->depthRange.valid) {
+        depthStableBlend(ctx->depthTau, output, count, alpha, depthRangeScale(&ctx->depthRange));
+    } else {
+        depthTauBlend(ctx->depthTau, output, count, alpha, seed);
+    }
     ctx->depthTauValid = 1;
     ctx->depthTauNs = now;
     return ctx->depthTau;

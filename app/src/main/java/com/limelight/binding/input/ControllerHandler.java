@@ -113,7 +113,22 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     private final SparseArray<InputDeviceContext> inputDeviceContexts = new SparseArray<>();
     private final SparseArray<UsbDeviceContext> usbDeviceContexts = new SparseArray<>();
 
-    private final NvConnection conn;
+    private volatile NvConnection conn;
+
+    // The devices, controller numbers and USB listeners belong to the activity.
+    // A fresh stream needs the capabilities of devices already attached.
+    public void streamStarted(NvConnection connection) {
+        conn = connection;
+        for (int i = 0; i < inputDeviceContexts.size(); i++) {
+            InputDeviceContext device = inputDeviceContexts.valueAt(i);
+            if (device.assignedControllerNumber) device.reportArrival();
+        }
+        for (int i = 0; i < usbDeviceContexts.size(); i++) {
+            UsbDeviceContext device = usbDeviceContexts.valueAt(i);
+            if (device.assignedControllerNumber) device.sendControllerArrival();
+        }
+        if (xrPad != null) xrPad.sendControllerArrival();
+    }
     private final Activity activityContext;
     private final double stickDeadzone;
     private final InputDeviceContext defaultContext = new InputDeviceContext();
@@ -253,9 +268,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         InputDeviceContext context = inputDeviceContexts.get(deviceId);
         if (context != null) {
             LimeLog.info("Removed controller: "+context.name+" ("+deviceId+")");
+            inputDeviceContexts.remove(deviceId);
             releaseControllerNumber(context);
             context.destroy();
-            inputDeviceContexts.remove(deviceId);
         }
     }
 
@@ -293,6 +308,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
         // Unregister our input device callbacks
         inputManager.unregisterInputDeviceListener(this);
+        if (defaultContext.mouseEmulationActive) defaultContext.destroy();
 
         for (int i = 0; i < inputDeviceContexts.size(); i++) {
             InputDeviceContext deviceContext = inputDeviceContexts.valueAt(i);
@@ -436,6 +452,13 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         if (context.reservedControllerNumber) {
             LimeLog.info("Controller number "+context.controllerNumber+" is now available");
             currentControllers &= ~(1 << context.controllerNumber);
+        }
+
+        // In shared-player mode the device has left its map, but the other
+        // controllers still own their buttons and axes on player one.
+        if (context.assignedControllerNumber && !prefConfig.multiController) {
+            sendControllerInputPacket(context);
+            return;
         }
 
         // If this device sent data as a gamepad, zero the values before removing.
@@ -1075,17 +1098,6 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         return context;
     }
 
-    private byte maxByMagnitude(byte a, byte b) {
-        int absA = Math.abs(a);
-        int absB = Math.abs(b);
-        if (absA > absB) {
-            return a;
-        }
-        else {
-            return b;
-        }
-    }
-
     private short maxByMagnitude(short a, short b) {
         int absA = Math.abs(a);
         int absB = Math.abs(b);
@@ -1248,107 +1260,106 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             GenericControllerContext context = inputDeviceContexts.valueAt(i);
             if (context.assignedControllerNumber &&
                     context.controllerNumber == controllerNumber &&
-                    context.mouseEmulationActive == originalContext.mouseEmulationActive) {
+                    !context.mouseEmulationActive) {
                 inputMap |= context.inputMap;
-                leftTrigger |= maxByMagnitude(leftTrigger, context.leftTrigger);
-                rightTrigger |= maxByMagnitude(rightTrigger, context.rightTrigger);
-                leftStickX |= maxByMagnitude(leftStickX, context.leftStickX);
-                leftStickY |= maxByMagnitude(leftStickY, context.leftStickY);
-                rightStickX |= maxByMagnitude(rightStickX, context.rightStickX);
-                rightStickY |= maxByMagnitude(rightStickY, context.rightStickY);
+                leftTrigger = XrPad.strongerTrigger(leftTrigger, context.leftTrigger);
+                rightTrigger = XrPad.strongerTrigger(rightTrigger, context.rightTrigger);
+                leftStickX = maxByMagnitude(leftStickX, context.leftStickX);
+                leftStickY = maxByMagnitude(leftStickY, context.leftStickY);
+                rightStickX = maxByMagnitude(rightStickX, context.rightStickX);
+                rightStickY = maxByMagnitude(rightStickY, context.rightStickY);
             }
         }
         for (int i = 0; i < usbDeviceContexts.size(); i++) {
             GenericControllerContext context = usbDeviceContexts.valueAt(i);
             if (context.assignedControllerNumber &&
                     context.controllerNumber == controllerNumber &&
-                    context.mouseEmulationActive == originalContext.mouseEmulationActive) {
+                    !context.mouseEmulationActive) {
                 inputMap |= context.inputMap;
-                leftTrigger |= maxByMagnitude(leftTrigger, context.leftTrigger);
-                rightTrigger |= maxByMagnitude(rightTrigger, context.rightTrigger);
-                leftStickX |= maxByMagnitude(leftStickX, context.leftStickX);
-                leftStickY |= maxByMagnitude(leftStickY, context.leftStickY);
-                rightStickX |= maxByMagnitude(rightStickX, context.rightStickX);
-                rightStickY |= maxByMagnitude(rightStickY, context.rightStickY);
+                leftTrigger = XrPad.strongerTrigger(leftTrigger, context.leftTrigger);
+                rightTrigger = XrPad.strongerTrigger(rightTrigger, context.rightTrigger);
+                leftStickX = maxByMagnitude(leftStickX, context.leftStickX);
+                leftStickY = maxByMagnitude(leftStickY, context.leftStickY);
+                rightStickX = maxByMagnitude(rightStickX, context.rightStickX);
+                rightStickY = maxByMagnitude(rightStickY, context.rightStickY);
             }
         }
-        if (defaultContext.controllerNumber == controllerNumber) {
+        if (defaultContext.controllerNumber == controllerNumber && !defaultContext.mouseEmulationActive) {
             inputMap |= defaultContext.inputMap;
-            leftTrigger |= maxByMagnitude(leftTrigger, defaultContext.leftTrigger);
-            rightTrigger |= maxByMagnitude(rightTrigger, defaultContext.rightTrigger);
-            leftStickX |= maxByMagnitude(leftStickX, defaultContext.leftStickX);
-            leftStickY |= maxByMagnitude(leftStickY, defaultContext.leftStickY);
-            rightStickX |= maxByMagnitude(rightStickX, defaultContext.rightStickX);
-            rightStickY |= maxByMagnitude(rightStickY, defaultContext.rightStickY);
+            leftTrigger = XrPad.strongerTrigger(leftTrigger, defaultContext.leftTrigger);
+            rightTrigger = XrPad.strongerTrigger(rightTrigger, defaultContext.rightTrigger);
+            leftStickX = maxByMagnitude(leftStickX, defaultContext.leftStickX);
+            leftStickY = maxByMagnitude(leftStickY, defaultContext.leftStickY);
+            rightStickX = maxByMagnitude(rightStickX, defaultContext.rightStickX);
+            rightStickY = maxByMagnitude(rightStickY, defaultContext.rightStickY);
         }
         // The VR controllers' pad shares a number only with multi-controller
         // off, where every pad is player 1
         if (xrPad != null &&
-                xrPad.controllerNumber == controllerNumber &&
-                xrPad.mouseEmulationActive == originalContext.mouseEmulationActive) {
+                xrPad.controllerNumber == controllerNumber) {
             inputMap |= xrPad.inputMap;
-            leftTrigger |= maxByMagnitude(leftTrigger, xrPad.leftTrigger);
-            rightTrigger |= maxByMagnitude(rightTrigger, xrPad.rightTrigger);
-            leftStickX |= maxByMagnitude(leftStickX, xrPad.leftStickX);
-            leftStickY |= maxByMagnitude(leftStickY, xrPad.leftStickY);
-            rightStickX |= maxByMagnitude(rightStickX, xrPad.rightStickX);
-            rightStickY |= maxByMagnitude(rightStickY, xrPad.rightStickY);
+            leftTrigger = XrPad.strongerTrigger(leftTrigger, xrPad.leftTrigger);
+            rightTrigger = XrPad.strongerTrigger(rightTrigger, xrPad.rightTrigger);
+            leftStickX = maxByMagnitude(leftStickX, xrPad.leftStickX);
+            leftStickY = maxByMagnitude(leftStickY, xrPad.leftStickY);
+            rightStickX = maxByMagnitude(rightStickX, xrPad.rightStickX);
+            rightStickY = maxByMagnitude(rightStickY, xrPad.rightStickY);
         }
 
-        if (originalContext.mouseEmulationActive) {
-            int changedMask = inputMap ^  originalContext.mouseEmulationLastInputMap;
+        if (originalContext.mouseEmulationActive) sendEmulatedMouseInput(originalContext);
+        conn.sendControllerInput(controllerNumber, getActiveControllerMask(),
+                inputMap, leftTrigger, rightTrigger,
+                leftStickX, leftStickY, rightStickX, rightStickY);
+    }
 
-            boolean aDown = (inputMap & ControllerPacket.A_FLAG) != 0;
-            boolean bDown = (inputMap & ControllerPacket.B_FLAG) != 0;
+    private int emulatedMouseButtons;
 
-            originalContext.mouseEmulationLastInputMap = inputMap;
-
-            if ((changedMask & ControllerPacket.A_FLAG) != 0) {
-                if (aDown) {
-                    conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
-                }
-                else {
-                    conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
-                }
-            }
-            if ((changedMask & ControllerPacket.B_FLAG) != 0) {
-                if (bDown) {
-                    conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_RIGHT);
-                }
-                else {
-                    conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
-                }
-            }
-            if ((changedMask & ControllerPacket.UP_FLAG) != 0) {
-                if ((inputMap & ControllerPacket.UP_FLAG) != 0) {
-                    conn.sendMouseScroll((byte) 1);
-                }
-            }
-            if ((changedMask & ControllerPacket.DOWN_FLAG) != 0) {
-                if ((inputMap & ControllerPacket.DOWN_FLAG) != 0) {
-                    conn.sendMouseScroll((byte) -1);
-                }
-            }
-            if ((changedMask & ControllerPacket.RIGHT_FLAG) != 0) {
-                if ((inputMap & ControllerPacket.RIGHT_FLAG) != 0) {
-                    conn.sendMouseHScroll((byte) 1);
-                }
-            }
-            if ((changedMask & ControllerPacket.LEFT_FLAG) != 0) {
-                if ((inputMap & ControllerPacket.LEFT_FLAG) != 0) {
-                    conn.sendMouseHScroll((byte) -1);
-                }
-            }
-
-            conn.sendControllerInput(controllerNumber, getActiveControllerMask(),
-                    (short)0, (byte)0, (byte)0, (short)0, (short)0, (short)0, (short)0);
+    // Long-Start on Android controllers drives a single host mouse. Release a
+    // button only when its last source lets go, exits mouse mode or leaves.
+    private void sendEmulatedMouseInput(GenericControllerContext source) {
+        int buttons = defaultContext.mouseEmulationActive ? defaultContext.inputMap : 0;
+        int inputMap = source != null && source.controllerNumber == defaultContext.controllerNumber ? buttons : 0;
+        for (int i = 0; i < inputDeviceContexts.size(); i++) {
+            GenericControllerContext context = inputDeviceContexts.valueAt(i);
+            if (!context.mouseEmulationActive) continue;
+            buttons |= context.inputMap;
+            if (source != null && context.controllerNumber == source.controllerNumber) inputMap |= context.inputMap;
         }
-        else {
-            conn.sendControllerInput(controllerNumber, getActiveControllerMask(),
-                    inputMap,
-                    leftTrigger, rightTrigger,
-                    leftStickX, leftStickY,
-                    rightStickX, rightStickY);
+
+        int changedMask = buttons ^ emulatedMouseButtons;
+        emulatedMouseButtons = buttons;
+        if ((changedMask & ControllerPacket.A_FLAG) != 0) {
+            if ((buttons & ControllerPacket.A_FLAG) != 0) conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
+            else conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
+        }
+        if ((changedMask & ControllerPacket.B_FLAG) != 0) {
+            if ((buttons & ControllerPacket.B_FLAG) != 0) conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_RIGHT);
+            else conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
+        }
+
+        // Scroll edges belong to the reporting controller.
+        if (source == null) return;
+        changedMask = inputMap ^ source.mouseEmulationLastInputMap;
+        source.mouseEmulationLastInputMap = inputMap;
+        if ((changedMask & ControllerPacket.UP_FLAG) != 0) {
+            if ((inputMap & ControllerPacket.UP_FLAG) != 0) {
+                conn.sendMouseScroll((byte) 1);
+            }
+        }
+        if ((changedMask & ControllerPacket.DOWN_FLAG) != 0) {
+            if ((inputMap & ControllerPacket.DOWN_FLAG) != 0) {
+                conn.sendMouseScroll((byte) -1);
+            }
+        }
+        if ((changedMask & ControllerPacket.RIGHT_FLAG) != 0) {
+            if ((inputMap & ControllerPacket.RIGHT_FLAG) != 0) {
+                conn.sendMouseHScroll((byte) 1);
+            }
+        }
+        if ((changedMask & ControllerPacket.LEFT_FLAG) != 0) {
+            if ((inputMap & ControllerPacket.LEFT_FLAG) != 0) {
+                conn.sendMouseHScroll((byte) -1);
+            }
         }
     }
 
@@ -2954,7 +2965,12 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             return;
         }
         xrPad = null;
-        releaseControllerNumber(pad);
+        if (pad.reservedControllerNumber) releaseControllerNumber(pad);
+        else {
+            // Player one stays present. Recompute its report without XR,
+            // including anything still held on a physical controller.
+            sendControllerInputPacket(pad);
+        }
         LimeLog.info("VR controllers unplugged from controller " + pad.controllerNumber
                 + ", gamepad mask " + getActiveControllerMask());
     }
@@ -2964,9 +2980,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         UsbDeviceContext context = usbDeviceContexts.get(controller.getControllerId());
         if (context != null) {
             LimeLog.info("Removed controller: "+controller.getControllerId());
+            usbDeviceContexts.remove(controller.getControllerId());
             releaseControllerNumber(context);
             context.destroy();
-            usbDeviceContexts.remove(controller.getControllerId());
         }
     }
 
@@ -3040,11 +3056,17 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
             if (mouseEmulationActive) {
                 mainThreadHandler.postDelayed(mouseEmulationRunnable, mouseEmulationReportPeriod);
+            } else {
+                mouseEmulationLastInputMap = 0;
+                sendEmulatedMouseInput(null);
             }
         }
 
         public void destroy() {
-            mouseEmulationActive = false;
+            if (mouseEmulationActive) {
+                mouseEmulationActive = false;
+                sendEmulatedMouseInput(null);
+            }
             mainThreadHandler.removeCallbacks(mouseEmulationRunnable);
         }
 
@@ -3210,6 +3232,11 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
         @Override
         public void sendControllerArrival() {
+            reportArrival();
+            backgroundThreadHandler.post(batteryStateUpdateRunnable);
+        }
+
+        private void reportArrival() {
             byte type;
             switch (inputDevice.getVendorId()) {
                 case 0x045e: // Microsoft
@@ -3326,9 +3353,6 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
             conn.sendControllerArrivalEvent((byte)controllerNumber, getActiveControllerMask(),
                     reportedType, supportedButtonFlags, capabilities);
-
-            // After reporting arrival to the host, send initial battery state and begin monitoring
-            backgroundThreadHandler.post(batteryStateUpdateRunnable);
         }
 
         public void migrateContext(InputDeviceContext oldContext) {

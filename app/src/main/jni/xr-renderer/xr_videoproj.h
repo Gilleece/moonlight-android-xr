@@ -9,6 +9,15 @@
 #define XR_VIDEOPROJ_H
 
 #include "xr_math.h"
+#include "xr_shared.h"
+
+// Packed input is already stereo. Split it before the decoder transform.
+// A single eye draw is the escape to the entire, unsplit desktop.
+int packedStereo(int mode);
+void videoInputSize(int mode, int w, int h, int* eyeW, int* eyeH);
+float videoInputAspect(int mode, int eyes, int eyeW, int eyeH);
+const float* videoInputMatrix(int mode, int eyes, int eye, const float* decoder, float* out);
+
 
 // Whether a runtime gets the projection layer at all. Android XR shows a frame
 // with a LEFT and a RIGHT layer in it without the passthrough blend, quads and

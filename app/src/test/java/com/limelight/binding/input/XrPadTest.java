@@ -17,6 +17,15 @@ import static org.junit.Assert.assertNotEquals;
 public class XrPadTest {
 
     @Test
+    public void sharedPlayerKeepsTheLargerUnsignedTrigger() {
+        for (int a = 0; a <= 255; a++) {
+            for (int b = 0; b <= 255; b++) {
+                assertEquals(Math.max(a, b), XrPad.strongerTrigger((byte)a, (byte)b) & 255);
+            }
+        }
+    }
+
+    @Test
     public void itIsPlayerOneUnlessAPadIsThere() {
         assertEquals(0, XrPad.numberFor(0));
         // A real pad counted at the start or plugged in since
@@ -41,7 +50,10 @@ public class XrPadTest {
         assertEquals(ControllerPacket.A_FLAG | ControllerPacket.B_FLAG | ControllerPacket.X_FLAG
                 | ControllerPacket.Y_FLAG | ControllerPacket.LB_FLAG | ControllerPacket.RB_FLAG
                 | ControllerPacket.LS_CLK_FLAG | ControllerPacket.RS_CLK_FLAG
-                | ControllerPacket.PLAY_FLAG, XrPad.BUTTONS);
+                | ControllerPacket.PLAY_FLAG | ControllerPacket.BACK_FLAG
+                | ControllerPacket.SPECIAL_BUTTON_FLAG | ControllerPacket.LEFT_FLAG
+                | ControllerPacket.RIGHT_FLAG | ControllerPacket.UP_FLAG | ControllerPacket.DOWN_FLAG,
+                XrPad.BUTTONS);
     }
 
     @Test
@@ -68,10 +80,13 @@ public class XrPadTest {
         assertEquals(XrShared.IN_PAD_LX + 1, XrShared.IN_PAD_LY);
         assertEquals(XrShared.IN_PAD_LY + 1, XrShared.IN_PAD_RX);
         assertEquals(XrShared.IN_PAD_RX + 1, XrShared.IN_PAD_RY);
-        // Only the hand lock hint's slot after them: the Ko-fi sheet opens in
-        // the session and needs nothing from Java
         assertEquals(XrShared.IN_PAD_RY + 1, XrShared.IN_HINT);
-        assertEquals(XrShared.IN_HINT + 1, XrShared.IN_SLOTS);
+        assertEquals(XrShared.IN_HINT + 1, XrShared.IN_SECONDARY);
+        assertEquals(XrShared.IN_WRIST + 1, XrShared.IN_DESKTOP_DIRTY);
+        assertEquals(XrShared.IN_DESKTOP_POSES + XrShared.DESKTOP_VALUES, XrShared.IN_MOTION);
+        assertEquals(XrShared.IN_MOTION + 4, XrShared.IN_DIAGNOSTIC);
+        assertEquals(XrShared.IN_DIAGNOSTIC + 3, XrShared.IN_SLOTS);
+        assertEquals(3, XrShared.COG_STATS_CELLS);
         // A stick's full tilt and the largest button bit survive the float
         // slots exactly
         assertEquals(32766, (int)(float)32766);

@@ -4,6 +4,15 @@
 #define HEAD_AIM_PI 3.14159265358979f
 #define HEAD_AIM_DEG (180.0f / HEAD_AIM_PI)
 
+// Use the same world-space surface as the controller, without accumulating
+// angular deltas or dragging the cursor along an edge when looking away.
+int headPointerHit(XrPosef head, XrPosef screen, float width, float height,
+                   float radius, int curved, float* u, float* v) {
+    return width > 0 && height > 0
+            && screenProject(head, screen, width, height, radius, curved, u, v)
+            && *u >= 0 && *u <= 1 && *v >= 0 && *v <= 1;
+}
+
 int headAimSwitchOn(int settingOn, int flipped) {
     return (settingOn != 0) != (flipped != 0);
 }

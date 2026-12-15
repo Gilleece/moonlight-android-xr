@@ -36,8 +36,9 @@ static void testTheBits(void) {
     CHECK(PAD_START == 0x0010);
     // Nine separate bits, and the analogue ones held back sit clear of them
     CHECK(PAD_BUTTONS == (PAD_A | PAD_B | PAD_X | PAD_Y | PAD_LB | PAD_RB | PAD_LS_CLICK
-                          | PAD_RS_CLICK | PAD_START));
-    CHECK(PAD_BUTTONS == 0xf3d0);
+                          | PAD_RS_CLICK | PAD_START | PAD_GUIDE | PAD_BACK | PAD_UP | PAD_DOWN
+                          | PAD_LEFT | PAD_RIGHT));
+    CHECK(PAD_BUTTONS == 0xf7ff);
     int analogue = PAD_HELD_LT | PAD_HELD_RT | PAD_HELD_LS | PAD_HELD_RS;
     CHECK((analogue & PAD_BUTTONS) == 0);
     CHECK((analogue & 0xffff) == 0);
@@ -103,7 +104,7 @@ static void testTheButtons(void) {
     all.lower = all.upper = all.stickClick = all.menu = 1;
     int both[2] = { 1, 1 };
     padMap(&all, &all, both, 1, PAD_STICK_DEADZONE_DEFAULT, &s);
-    CHECK(s.buttons == PAD_BUTTONS);
+    CHECK(s.buttons == 0xf3d0);
 }
 
 static void testTheGrips(void) {
@@ -1010,7 +1011,54 @@ static void testTheRumbleOffThePad(void) {
     CHECK(action[0] == PAD_RUMBLE_KEEP && action[1] == PAD_RUMBLE_KEEP);
 }
 
+static void testSecondary(void) {
+    PadHand p = {0};
+    CHECK(secondaryButtons(&p, 255) == 0);
+    p.lower = p.upper = p.stickClick = 1;
+    p.trigger = 0.8f;
+    p.stickX = -0.7f;
+    p.stickY = 0.8f;
+    CHECK(secondaryButtons(&p, 0) == (15 | 16 | 64));
+    p.lower = p.upper = p.stickClick = 0;
+    p.trigger = 0.45f;
+    p.stickX = 0.7f;
+    p.stickY = -0.8f;
+    CHECK(secondaryButtons(&p, 0) == (32 | 128));
+    CHECK(secondaryButtons(&p, 4) == (4 | 32 | 128));
+}
+
+static void testSessionOptions(void) {
+    PadMenu menu = {0};
+    PadHand left = {0};
+    PadState state = {0};
+    left.menu = 1;
+    padMenuStep(&menu, &left, 1, 0, &state);
+    CHECK(state.buttons == 0);
+    left.lower = 1;
+    left.upper = 1;
+    left.stickY = 1;
+    left.stickX = -1;
+    state.buttons = PAD_START | PAD_X | PAD_Y;
+    state.leftY = 32766;
+    padMenuStep(&menu, &left, 1, 10, &state);
+    CHECK(state.buttons == (PAD_BACK | PAD_GUIDE | PAD_UP | PAD_LEFT));
+    CHECK(!state.leftY);
+    left.menu = 0;
+    state.buttons = PAD_X | PAD_Y;
+    padMenuStep(&menu, &left, 1, 20, &state);
+    CHECK(state.buttons == 0);
+    left = (PadHand){.menu = 1};
+    padMenuStep(&menu, &left, 1, 30, &state);
+    left.menu = 0;
+    padMenuStep(&menu, &left, 1, 40, &state);
+    CHECK(state.buttons == PAD_START);
+    padMenuStep(&menu, &left, 1, 100000000, &state);
+    CHECK(!state.buttons);
+}
+
 int main(void) {
+    testSessionOptions();
+    testSecondary();
     testTheBits();
     testTheButtons();
     testTheGrips();

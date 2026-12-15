@@ -127,7 +127,23 @@ static void testCodes(void) {
     CHECK(KB_MOD_WIN == 0x08);
 }
 
+static void testSessionOptions(void) {
+    KeyRepeat r = {0};
+    CHECK(kbRepeatStep(&r, 7, 8, 1, 0));
+    CHECK(!kbRepeatStep(&r, 7, 8, 0, 440000000));
+    CHECK(kbRepeatStep(&r, 7, 8, 0, 450000000));
+    CHECK(!kbRepeatStep(&r, 8, 8, 0, 550000000));
+    CHECK(!kbRepeatStep(&r, 7, 8, 0, 650000000));
+    CHECK(kbRepeatStep(&r, 1, 'a', 1, 0));
+    CHECK(!kbRepeatStep(&r, 1, 'a', 0, 800000000));
+    KbPress mods = kbPress(KB_STATE_FN, KB_MOD_CTRL, KB_CODE_STICKY_SHIFT);
+    CHECK(mods.mods == (KB_MOD_CTRL | KB_MOD_SHIFT));
+    KbPress tab = kbPress(KB_STATE_FN, mods.mods, 9);
+    CHECK(tab.codeMods == 3 && tab.mods == 0);
+}
+
 int main(void) {
+    testSessionOptions();
     testSheets();
     testModifiers();
     testCodes();

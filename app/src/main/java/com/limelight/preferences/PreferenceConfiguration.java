@@ -48,7 +48,7 @@ public class PreferenceConfiguration {
     private static final String MULTI_CONTROLLER_PREF_STRING = "checkbox_multi_controller";
     static final String AUDIO_CONFIG_PREF_STRING = "list_audio_config";
     private static final String USB_DRIVER_PREF_SRING = "checkbox_usb_driver";
-    private static final String VIDEO_FORMAT_PREF_STRING = "video_format";
+    static final String VIDEO_FORMAT_PREF_STRING = "video_format";
     private static final String ONSCREEN_CONTROLLER_PREF_STRING = "checkbox_show_onscreen_controls";
     private static final String ONLY_L3_R3_PREF_STRING = "checkbox_only_show_L3R3";
     private static final String SHOW_GUIDE_BUTTON_PREF_STRING = "checkbox_show_guide_button";
@@ -63,8 +63,9 @@ public class PreferenceConfiguration {
     private static final String VR_SCREEN_SIZE_PREF_STRING = "seekbar_vr_screen_size";
     private static final String VR_CURVATURE_PREF_STRING = "seekbar_vr_curvature";
     public static final String VR_DEPTH_SOURCE_PREF_STRING = "list_vr_depth_source";
-    // The two values of that list that name a depth model rather than a test
+    // The three values of that list that name a depth model rather than a test
     // pattern. MiDaS keeps the plain "model" it has always been stored as.
+    public static final String VR_DEPTH_SOURCE_EDGEPAD = "edgepad";
     public static final String VR_DEPTH_SOURCE_ZIPDEPTH = "zipdepth";
     public static final String VR_DEPTH_SOURCE_MIDAS = "model";
     public static final String VR_ENV_RES_PREF_STRING = "list_vr_env_res";
@@ -90,7 +91,6 @@ public class PreferenceConfiguration {
     public static final String VR_HEAD_AIM_DEADZONE_PREF_STRING = "seekbar_vr_head_aim_deadzone";
     // The shortcut on the controllers that switches gamepad mode inside a
     // session, and the three values of that list, in the PAD_SHORTCUT_ order.
-    // The mode itself is never stored: every session starts as the pointer.
     public static final String VR_GAMEPAD_TOGGLE_PREF_STRING = "list_vr_gamepad_toggle";
     public static final String VR_GAMEPAD_TOGGLE_MENU_GRIP = "menu_grip";
     public static final String VR_GAMEPAD_TOGGLE_STICKS = "sticks";
@@ -212,8 +212,8 @@ public class PreferenceConfiguration {
     private static final int DEFAULT_VR_DISTANCE = 30;
     private static final int DEFAULT_VR_SCREEN_SIZE = 30;
     private static final int DEFAULT_VR_CURVATURE = 0;
-    // ZipDepth, the newer model and the only one a Gen 1 headset can run
-    static final String DEFAULT_VR_DEPTH_SOURCE = VR_DEPTH_SOURCE_ZIPDEPTH;
+    // Only an unset preference takes the new default.
+    static final String DEFAULT_VR_DEPTH_SOURCE = VR_DEPTH_SOURCE_EDGEPAD;
     // Standard everywhere, which caps the room at a size every headset here can
     // hold. Gen 1 headsets are seeded onto low instead, see seedGen1PerfProfile.
     private static final String DEFAULT_VR_ENV_RES = "standard";
@@ -340,9 +340,9 @@ public class PreferenceConfiguration {
     public int vrScreenSize;
     // 0 to 100
     public int vrCurvature;
-    // 0 off, 1 flat, 2 ramp, 3 blob, 4 eye test, 5 shift test, 6 depth model
+    // DEPTH_MODE_* from xr_shared.h, including packed stereo input
     public int vrDepthMode;
-    // Which model a depth model session runs, zipdepth or model (MiDaS). The
+    // Which model a depth model session runs, EdgePad, ZipDepth or MiDaS. The
     // default for any other mode, since the test patterns run at its map size.
     public String vrDepthModel;
     // How large the 3d room renders per eye, one of the tiers below. The
@@ -364,8 +364,10 @@ public class PreferenceConfiguration {
     public boolean vrHandLockHintSeen;
     public boolean vrPointerSleep;
     public boolean vrClickSound;
+    public boolean vrRateNotices;
     // Whether a removed headset holds the stream for a minute, see XrDoffGrace
     public boolean vrDoffGrace;
+    public boolean autoReconnect, wakeOnReconnect;
     // Whether a session starts with the controller ray drawn
     public boolean vrShowRay;
     // Whether the bundled controller model is drawn at each hand
@@ -374,11 +376,23 @@ public class PreferenceConfiguration {
     // moves for a degree the head turns, and how slow a turn in degrees a
     // second sends nothing
     public boolean vrHeadAim;
+    public boolean vrHeadPointer;
+    public boolean vrTextInput;
+    public SharedPreferences vrSettings;
+    public String keyboardLayout;
+
     public int vrHeadAimSensitivity;
     public int vrHeadAimDeadZone;
     // Which shortcut on the controllers switches them between the pointer and
     // one gamepad on the host, a PAD_SHORTCUT_ value
     public int vrGamepadToggle;
+    public boolean startGamepad;
+    public boolean startMotion;
+
+    void startupInput(String mode) {
+        startGamepad = "gamepad".equals(mode);
+        startMotion = "motion".equals(mode);
+    }
     // The most depth maps a second the model runs at. The renderer cuts it
     // for a while when the headset cannot keep up, before the display rate.
     public int vrDepthRate;
@@ -499,6 +513,22 @@ public class PreferenceConfiguration {
         }
     }
 
+    // Even dimensions for chroma subsampling. Accept ultrawide frames within
+    // an 8K frame budget without multiplying untrusted integers as ints.
+    static String customResolution(String width, String height) {
+        try {
+            int w = Integer.parseInt(width.trim());
+            int h = Integer.parseInt(height.trim());
+            if (w >= 320 && h >= 180 && w <= 8192 && h <= 8192
+                    && ((w | h) & 1) == 0 && (long)w * h <= 7680L * 4320) {
+                return w + "x" + h;
+            }
+        } catch (NumberFormatException ignored) {
+            // Empty fields or numbers too large to parse.
+        }
+        return null;
+    }
+
     private static int getWidthFromResolutionString(String resString) {
         return Integer.parseInt(resString.split("x")[0]);
     }
@@ -573,17 +603,18 @@ public class PreferenceConfiguration {
 
     /** Whether a list_vr_depth_source value names a model rather than a pattern. */
     public static boolean isDepthModel(String depthSource) {
-        return VR_DEPTH_SOURCE_ZIPDEPTH.equals(depthSource)
+        return VR_DEPTH_SOURCE_EDGEPAD.equals(depthSource)
+                || VR_DEPTH_SOURCE_ZIPDEPTH.equals(depthSource)
                 || VR_DEPTH_SOURCE_MIDAS.equals(depthSource);
     }
 
-    // MiDaS is far too slow on an XR2 Gen 1 headset, so it is not offered
-    // there. Everything else is offered everywhere.
+    // Keep Gen 1 on the smaller CPU model. Packed stereo needs no model.
     public static boolean isDepthSourceOffered(String depthSource, boolean gen1) {
-        return !gen1 || !VR_DEPTH_SOURCE_MIDAS.equals(depthSource);
+        return !gen1 || (!VR_DEPTH_SOURCE_MIDAS.equals(depthSource)
+                && !VR_DEPTH_SOURCE_EDGEPAD.equals(depthSource));
     }
 
-    /** The value a headset runs for a stored one: ZipDepth for a MiDaS it does not offer. */
+    /** The value a headset runs for a stored one: ZipDepth for unsupported models. */
     public static String depthSourceForHeadset(String depthSource, boolean gen1) {
         return isDepthSourceOffered(depthSource, gen1) ? depthSource : VR_DEPTH_SOURCE_ZIPDEPTH;
     }
@@ -606,7 +637,9 @@ public class PreferenceConfiguration {
     // someone moving a value stores it, so a change of model moves the pair
     // nobody chose and never one somebody did.
     static int storedSeparation(SharedPreferences prefs, String depthModel) {
-        return prefs.getInt(VR_SEPARATION_PREF_STRING, defaultSeparation(depthModel));
+        // Older sliders stored up to 50. Match the live track without rewriting the snapshot.
+        int units = prefs.getInt(VR_SEPARATION_PREF_STRING, defaultSeparation(depthModel));
+        return Math.max(0, Math.min(XrShared.COG_SEP_STEPS, units));
     }
 
     static int storedConvergence(SharedPreferences prefs, String depthModel) {
@@ -928,7 +961,7 @@ public class PreferenceConfiguration {
     // Runs from the application before any activity applies the xml defaults
     public static void migrateDepthSource(Context context) {
         if (moveDepthSourceToZipDepth(PreferenceManager.getDefaultSharedPreferences(context))) {
-            FileLog.event("depth model: stored MiDaS moved to ZipDepth, the new default");
+            FileLog.event("depth model: legacy MiDaS setting moved to ZipDepth");
         }
     }
 
@@ -1225,6 +1258,10 @@ public class PreferenceConfiguration {
     }
 
     public static PreferenceConfiguration readPreferences(Context context) {
+        return readPreferences(context, null);
+    }
+
+    public static PreferenceConfiguration readPreferences(Context context, SharedPreferences profile) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         PreferenceConfiguration config = new PreferenceConfiguration();
 
@@ -1369,16 +1406,32 @@ public class PreferenceConfiguration {
         config.enablePerfOverlay = prefs.getBoolean(ENABLE_PERF_OVERLAY_STRING, DEFAULT_ENABLE_PERF_OVERLAY);
         config.enableGlRenderPath = prefs.getBoolean(ENABLE_GL_RENDER_PATH_PREF_STRING, DEFAULT_ENABLE_GL_RENDER_PATH);
         config.enableVrMode = prefs.getBoolean(ENABLE_VR_MODE_PREF_STRING, DEFAULT_ENABLE_VR_MODE);
+        config.startupInput(prefs.getString("stream_start_input", "pointer"));
+        config.autoReconnect = prefs.getBoolean("checkbox_auto_reconnect", true);
+        config.wakeOnReconnect = prefs.getBoolean("checkbox_reconnect_wake", false);
+        SharedPreferences global = prefs;
+        if (profile != null) prefs = profile;
+        config.vrSettings = prefs;
+        config.keyboardLayout = prefs.getString("vr_layout", "qwerty");
         config.vrHeadLocked = prefs.getBoolean(VR_HEAD_LOCKED_PREF_STRING, DEFAULT_VR_HEAD_LOCKED);
         config.vrDistance = prefs.getInt(VR_DISTANCE_PREF_STRING, DEFAULT_VR_DISTANCE);
         config.vrScreenSize = prefs.getInt(VR_SCREEN_SIZE_PREF_STRING, DEFAULT_VR_SCREEN_SIZE);
         config.vrCurvature = prefs.getInt(VR_CURVATURE_PREF_STRING, DEFAULT_VR_CURVATURE);
-        // A Gen 1 headset runs ZipDepth for a stored MiDaS it does not offer
+        // Resolve the headset route before choosing the depth map dimensions.
         String depthSource = depthSourceForHeadset(
                 prefs.getString(VR_DEPTH_SOURCE_PREF_STRING, DEFAULT_VR_DEPTH_SOURCE),
                 isXr2Gen1Headset());
-        config.vrDepthModel = DEFAULT_VR_DEPTH_SOURCE;
-        if (depthSource.equals("flat")) {
+        config.vrDepthModel = VR_DEPTH_SOURCE_ZIPDEPTH;
+        if (depthSource.equals("half_sbs")) {
+            config.vrDepthMode = XrShared.DEPTH_MODE_HALF_SBS;
+        }
+        else if (depthSource.equals("full_sbs")) {
+            config.vrDepthMode = XrShared.DEPTH_MODE_FULL_SBS;
+        }
+        else if (depthSource.equals("top_bottom")) {
+            config.vrDepthMode = XrShared.DEPTH_MODE_TOP_BOTTOM;
+        }
+        else if (depthSource.equals("flat")) {
             config.vrDepthMode = XrShared.DEPTH_MODE_FLAT;
         }
         else if (depthSource.equals("ramp")) {
@@ -1430,13 +1483,17 @@ public class PreferenceConfiguration {
         config.vrPointer = prefs.getBoolean(VR_POINTER_PREF_STRING, DEFAULT_VR_POINTER);
         config.vrGaze = prefs.getBoolean(VR_GAZE_PREF_STRING, DEFAULT_VR_GAZE);
         config.vrHandTracking = prefs.getBoolean(VR_HAND_TRACKING_PREF_STRING, DEFAULT_VR_HAND_TRACKING);
-        config.vrHandLockHintSeen = handLockHintSeen(prefs);
+        config.vrHandLockHintSeen = handLockHintSeen(global);
         config.vrPointerSleep = pointerSleepOn(prefs);
         config.vrClickSound = clickSoundOn(prefs);
+        config.vrRateNotices = prefs.getBoolean("checkbox_vr_rate_notices", true);
         config.vrDoffGrace = doffGraceOn(prefs);
         config.vrShowRay = rayShown(prefs);
         config.vrControllerModel = controllerModelOn(prefs);
         config.vrHeadAim = headAimOn(prefs);
+        config.vrTextInput = prefs.getBoolean("checkbox_vr_text_input", false)
+                || !"qwerty".equals(config.keyboardLayout);
+        config.vrHeadPointer = prefs.getBoolean("checkbox_vr_head_pointer", false);
         config.vrHeadAimSensitivity = headAimSensitivity(prefs);
         config.vrHeadAimDeadZone = headAimDeadZone(prefs);
         config.vrGamepadToggle = gamepadToggle(prefs);
@@ -1453,6 +1510,7 @@ public class PreferenceConfiguration {
         config.vrEnvironmentId = prefs.getInt(VR_ENVIRONMENT_ID_PREF_STRING, -1);
         config.vrRoomLevels = isRoomEnvironment(config.vrEnvironmentId)
                 ? readRoomLevels(prefs, config.vrEnvironmentId) : null;
+        prefs = global;
         config.fileLogLevel = prefs.getString(FILE_LOG_PREF_STRING, DEFAULT_FILE_LOG);
         config.bindAllUsb = prefs.getBoolean(BIND_ALL_USB_STRING, DEFAULT_BIND_ALL_USB);
         config.mouseEmulation = prefs.getBoolean(MOUSE_EMULATION_STRING, DEFAULT_MOUSE_EMULATION);

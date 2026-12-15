@@ -17,12 +17,16 @@ import static org.junit.Assert.assertTrue;
 public class DepthSourcePrefsTest {
 
     @Test
-    public void theDefaultIsZipDepth() {
-        assertEquals("zipdepth", PreferenceConfiguration.DEFAULT_VR_DEPTH_SOURCE);
+    public void theDefaultIsEdgePad() {
+        assertEquals("edgepad", PreferenceConfiguration.DEFAULT_VR_DEPTH_SOURCE);
     }
 
     @Test
-    public void onlyTheTwoModelsNameAModel() {
+    public void onlyModelsNameAModel() {
+        assertTrue(PreferenceConfiguration.isDepthModel("edgepad"));
+        assertFalse(PreferenceConfiguration.isDepthModel("full_sbs"));
+        assertEquals("zipdepth", PreferenceConfiguration.depthSourceForHeadset("edgepad", true));
+        assertEquals("edgepad", PreferenceConfiguration.depthSourceForHeadset("edgepad", false));
         assertTrue(PreferenceConfiguration.isDepthModel("zipdepth"));
         assertTrue(PreferenceConfiguration.isDepthModel("model"));
         assertFalse(PreferenceConfiguration.isDepthModel("off"));

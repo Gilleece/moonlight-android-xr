@@ -635,7 +635,39 @@ static void testFitStrip(void) {
     CHECK_NEAR(nearlyFlat.angleUp, fromQuad.angleUp, 1e-3);
 }
 
+static void testStereoInput(void) {
+    int w, h;
+    videoInputSize(DEPTH_MODE_FULL_SBS, 7680, 2160, &w, &h);
+    CHECK(w == 3840 && h == 2160);
+    CHECK_NEAR(videoInputAspect(DEPTH_MODE_FULL_SBS, 2, w, h), 9.0/16, 1e-6);
+    CHECK_NEAR(videoInputAspect(DEPTH_MODE_FULL_SBS, 1, w, h), 9.0/32, 1e-6);
+    videoInputSize(DEPTH_MODE_HALF_SBS, 3840, 2160, &w, &h);
+    CHECK(w == 1920 && h == 2160);
+    CHECK_NEAR(videoInputAspect(DEPTH_MODE_HALF_SBS, 2, w, h), 9.0/16, 1e-6);
+    videoInputSize(DEPTH_MODE_TOP_BOTTOM, 3840, 2160, &w, &h);
+    CHECK(w == 3840 && h == 1080);
+    CHECK_NEAR(videoInputAspect(DEPTH_MODE_TOP_BOTTOM, 2, w, h), 9.0/16, 1e-6);
+    float decoder[] = {1,0,0,0, 0,-1,0,0, 0,0,1,0, 0,1,0,1};
+    float result[16];
+    for (int mode = DEPTH_MODE_MODEL; mode <= DEPTH_MODE_TOP_BOTTOM; mode++) {
+        for (int eye = 0; eye <= 1; eye++) {
+            CHECK(videoInputMatrix(mode, 1, eye, decoder, result) == decoder);
+            const float* m = videoInputMatrix(mode, 2, eye, decoder, result);
+            if (mode == DEPTH_MODE_MODEL) {
+                CHECK(m == decoder);
+                continue;
+            }
+            int vertical = mode == DEPTH_MODE_TOP_BOTTOM;
+            CHECK_NEAR(m[0], vertical ? 1 : 0.5, 1e-6);
+            CHECK_NEAR(m[5], vertical ? -0.5 : -1, 1e-6);
+            CHECK_NEAR(m[12], vertical ? 0 : 0.5 * eye, 1e-6);
+            CHECK_NEAR(m[13], vertical ? 0.5 + 0.5 * eye : 1, 1e-6);
+        }
+    }
+}
+
 int main(void) {
+    testStereoInput();
     testRuntime();
     testRoute();
     testEyeRect();

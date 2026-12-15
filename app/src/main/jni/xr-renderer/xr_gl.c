@@ -228,6 +228,11 @@ int initGl(XrCtx* ctx) {
         LOGE("program link failed: %s", log);
         return 0;
     }
+    ctx->cropUniform = glGetUniformLocation(ctx->program, "u_crop");
+    ctx->shapeUniform = glGetUniformLocation(ctx->program, "u_shape");
+    ctx->keyGreenUniform = glGetUniformLocation(ctx->program, "u_green");
+    ctx->reducedUniform = glGetUniformLocation(ctx->program, "u_reduced");
+    ctx->edgeGuardUniform = glGetUniformLocation(ctx->program, "u_guard");
     ctx->texMatrixUniform = glGetUniformLocation(ctx->program, "u_texmatrix");
     ctx->disparityUniform = glGetUniformLocation(ctx->program, "u_disparity");
     ctx->tintUniform = glGetUniformLocation(ctx->program, "u_tint");
@@ -398,6 +403,8 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
     // what makes the fence stored alongside the index visible here; the wait
     // on it belongs to the site that samples the texture.
     ctx->depthReadIndex = atomic_load_explicit(&ctx->depthStagedIndex, memory_order_acquire);
+    // Keep the image pending if swapchain acquisition fails, even on the first frame.
+    ctx->videoFramePending = 1;
     ctx->warpRedraw = 0;
 
     // Both eyes warped, unless the 3D is switched off for the session or has
@@ -447,13 +454,16 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
     // draw, which now follows the video, so the room is lit from this frame's
     // colour rather than the last one's.
     int sampled = glowOn || roomOn;
+    int eyes = warping ? 2 : 1;
+    float firstCrop[16];
+    const float* firstEye = videoInputMatrix(ctx->stereoMode, eyes, 0, texMatrix, firstCrop);
     if (!sampled) {
         // Kept from whatever picture was up when it last ran, so the next
         // sample lands whole rather than easing in from that one
         ctx->ambiSeeded = 0;
     }
     if (sampled) {
-        runFrameColorSample(ctx, texMatrix);
+        runFrameColorSample(ctx, firstEye);
     }
     if (glowOn) {
         runGlowRender(ctx);
@@ -504,6 +514,15 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
                                             : ctx->depthTextures[ctx->depthReadIndex]);
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, ctx->offsetTexture);
+    // Source UVs run from bottom to top before the decoder matrix is applied.
+    glUniform4f(ctx->cropUniform, ctx->cropLeft, 1 - ctx->cropTop - ctx->cropHeight,
+                ctx->cropWidth, ctx->cropHeight);
+    glUniform3f(ctx->shapeUniform, ctx->cornerRadius, ctx->edgeless ? 0.035f : 0,
+                streamAspect(ctx));
+    glUniform1f(ctx->keyGreenUniform, ctx->greenKey && ctx->passthrough
+                && ctx->alphaBlendSupported && !roomOn);
+    glUniform1i(ctx->reducedUniform, ctx->reducedQuality);
+    glUniform1f(ctx->edgeGuardUniform, ctx->edgeGuard && upsampling && separation > 0);
     glUniformMatrix4fv(ctx->texMatrixUniform, 1, GL_FALSE, texMatrix);
     glUniform1f(ctx->occlusionUniform, occluding ? 1.0f : 0.0f);
     glUniform1f(ctx->convergenceUniform, ctx->convergence);
@@ -515,7 +534,6 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
     // switched off lands in the left half of the double wide chain. Stereo
     // draws the left eye into the left half and the right eye into the right
     // half, with opposite disparity signs
-    int eyes = warping ? 2 : 1;
 
     // Half a texel of the frame, which the shifted sample is held inside, or
     // with the clamp off a whole frame outside either edge, so nothing is held
@@ -523,7 +541,7 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
                 ctx->srcInsetOn ? 0.5f / (float)ctx->videoWidth : -1.0f);
     glUniform1f(ctx->edgeFadeUniform, (float)ctx->edgeFadePx / (float)ctx->videoWidth);
     // Mono never uses the depth it reads, so it keeps the single fetch
-    glUniform1f(ctx->depthCubicUniform, ctx->depthCubic && eyes == 2 ? 1.0f : 0.0f);
+    glUniform1f(ctx->depthCubicUniform, ctx->depthCubic && !ctx->reducedQuality && eyes == 2 ? 1.0f : 0.0f);
     setGradeUniforms(ctx, ctx->gradeOnUniform, ctx->gradeUniform, ctx->gradeOn);
 
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, VERTEX_DATA);
@@ -556,7 +574,12 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
     for (int eye = 0; eye < eyes; eye++) {
         glViewport(warpEyeLeft(ctx, toProjection, eye), 0, ctx->videoWidth, ctx->videoHeight);
         float disparity = 0.0f;
-        if (eyes == 2 && ctx->stereoMode != DEPTH_MODE_EYETEST) {
+        if (packedStereo(ctx->stereoMode)) {
+            float crop[16];
+            const float* source = videoInputMatrix(ctx->stereoMode, eyes, eye, texMatrix, crop);
+            glUniformMatrix4fv(ctx->texMatrixUniform, 1, GL_FALSE, source);
+        }
+        else if (eyes == 2 && ctx->stereoMode != DEPTH_MODE_EYETEST) {
             disparity = (eye == 0) ? separation : -separation;
         }
         glUniform1f(ctx->disparityUniform, disparity);
@@ -732,7 +755,7 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
         ctx->ambiBarCounter++;
         if (ctx->ambiBarCounter >= AMBI_BAR_PERIOD) {
             ctx->ambiBarCounter = 0;
-            runAmbiBarDetect(ctx, texMatrix);
+            runAmbiBarDetect(ctx, firstEye);
         }
     }
 
@@ -781,6 +804,7 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
         }
     }
 
+    ctx->videoFramePending = 0;
     ctx->everRendered = 1;
 }
 

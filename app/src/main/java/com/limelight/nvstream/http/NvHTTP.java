@@ -1,5 +1,6 @@
 package com.limelight.nvstream.http;
 
+import com.limelight.wired.StreamRoute;
 import android.os.Build;
 
 import java.io.FileNotFoundException;
@@ -85,6 +86,22 @@ public class NvHTTP {
     private X509TrustManager trustManager;
     private X509KeyManager keyManager;
     private X509Certificate serverCert;
+    private boolean resumeOnly;
+    private volatile boolean cancelled;
+    private volatile okhttp3.Call pending;
+
+    public void cancelResume() {
+        cancelled = true;
+        okhttp3.Call call = pending;
+        if (call != null) call.cancel();
+    }
+
+    // Recovery must never use discovery's HTTP fallback or follow redirects.
+    public String getResumeServerInfo() throws IOException {
+        if (serverCert == null) throw new SSLHandshakeException("Missing paired certificate");
+        resumeOnly = true;
+        return openHttpConnectionToString(httpClientShortConnectTimeout, getHttpsUrl(false), "serverinfo");
+    }
 
     void setServerCert(X509Certificate serverCert) {
         this.serverCert = serverCert;
@@ -109,7 +126,7 @@ public class NvHTTP {
         throw new IllegalStateException("No X509 trust manager found");
     }
 
-    private void initializeHttpState(final LimelightCryptoProvider cryptoProvider) {
+    private void initializeHttpState(final LimelightCryptoProvider cryptoProvider, ScopedHost scoped, StreamRoute route) {
         keyManager = new X509KeyManager() {
             public String chooseClientAlias(String[] keyTypes,
                     Principal[] issuers, Socket socket) { return "Limelight-RSA"; }
@@ -135,6 +152,12 @@ public class NvHTTP {
             }
             public void checkServerTrusted(X509Certificate[] certs, String authType) throws CertificateException {
                 try {
+                    if (resumeOnly) {
+                        if (certs.length == 0 || !certs[0].equals(serverCert)) {
+                            throw new CertificateException("Certificate mismatch");
+                        }
+                        return;
+                    }
                     // Try the default trust manager first to allow pairing with certificates
                     // that chain up to a trusted root CA. This will raise CertificateException
                     // if the certificate is not trusted (expected for GFE's self-signed certs).
@@ -172,7 +195,13 @@ public class NvHTTP {
             }
         };
 
-        httpClientLongConnectTimeout = new OkHttpClient.Builder()
+        OkHttpClient.Builder builder = new OkHttpClient.Builder();
+        if (scoped != null) builder.dns(scoped);
+        if (route != null) {
+            builder.socketFactory(route.network.getSocketFactory());
+            resumeOnly = true;
+        }
+        httpClientLongConnectTimeout = builder
                 .connectionPool(new ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
                 .hostnameVerifier(hv)
                 .readTimeout(READ_TIMEOUT, TimeUnit.MILLISECONDS)
@@ -207,16 +236,18 @@ public class NvHTTP {
 
         this.serverCert = serverCert;
 
-        initializeHttpState(cryptoProvider);
+        ScopedHost scoped = ScopedHost.parse(address.address);
+        initializeHttpState(cryptoProvider, scoped, address instanceof StreamRoute ? (StreamRoute) address : null);
 
-        this.httpsPort = httpsPort;
+        this.httpsPort = address instanceof StreamRoute && ((StreamRoute)address).httpsPort != 0
+                ? ((StreamRoute)address).httpsPort : httpsPort;
 
         try {
             // If this is an IPv4-mapped IPv6 address, OkHTTP will choke on it if it's
             // in IPv6 form, because InetAddress.getByName() will return an Inet4Address
             // for what OkHTTP thinks is an IPv6 address. Normalize it into IPv4 form
             // to avoid triggering this bug.
-            String addressString = address.address;
+            String addressString = scoped == null ? address.address : ScopedHost.HOST;
             if (addressString.contains(":") && addressString.contains(".")) {
                 InetAddress addr = InetAddress.getByName(addressString);
                 if (addr instanceof Inet4Address) {
@@ -300,6 +331,7 @@ public class NvHTTP {
     }
     
     public String getServerInfo(boolean likelyOnline) throws IOException, XmlPullParserException {
+        if (resumeOnly) return getResumeServerInfo();
         String resp;
 
         // If we believe the PC is online, give it a little extra time to respond
@@ -382,9 +414,17 @@ public class NvHTTP {
 
         details.pairState = getPairState(serverInfo);
         details.runningGameId = getCurrentGame(serverInfo);
+        details.fourK = supports4K(serverInfo);
+        try {
+            details.codecMask = (int)getServerCodecModeSupport(serverInfo);
+        } catch (NumberFormatException ignored) {
+            details.codecMask = 0;
+        }
 
         // The MJOLNIR codename was used by GFE but never by any third-party server
-        details.nvidiaServer = getXmlString(serverInfo, "state", true).contains("MJOLNIR");
+        String state = getXmlString(serverInfo, "state", true);
+        details.busy = state.endsWith("_SERVER_BUSY");
+        details.nvidiaServer = state.contains("MJOLNIR");
 
         // We could reach it so it's online
         details.state = ComputerDetails.State.ONLINE;
@@ -430,7 +470,16 @@ public class NvHTTP {
     private ResponseBody openHttpConnection(OkHttpClient client, HttpUrl baseUrl, String path, String query) throws IOException {
         HttpUrl completeUrl = getCompleteUrl(baseUrl, path, query);
         Request request = new Request.Builder().url(completeUrl).get().build();
-        Response response = performAndroidTlsHack(client).newCall(request).execute();
+        if (resumeOnly) {
+            client = client.newBuilder().followRedirects(false).retryOnConnectionFailure(false)
+                    .callTimeout(READ_TIMEOUT, TimeUnit.MILLISECONDS).build();
+        }
+        okhttp3.Call call = performAndroidTlsHack(client).newCall(request);
+        if (resumeOnly) {
+            pending = call;
+            if (cancelled) call.cancel();
+        }
+        Response response = call.execute();
 
         ResponseBody body = response.body();
         
@@ -461,13 +510,13 @@ public class NvHTTP {
             String respString = resp.string();
             resp.close();
 
-            if (verbose && !path.equals("serverinfo")) {
+            if (verbose && !resumeOnly && !path.equals("serverinfo")) {
                 LimeLog.info(getCompleteUrl(baseUrl, path, query)+" -> "+respString);
             }
 
             return respString;
         } catch (IOException e) {
-            if (verbose && !path.equals("serverinfo")) {
+            if (verbose && !resumeOnly && !path.equals("serverinfo")) {
                 LimeLog.warning(getCompleteUrl(baseUrl, path, query)+" -> "+e.getMessage());
                 e.printStackTrace();
             }
@@ -777,7 +826,8 @@ public class NvHTTP {
             }
         }
 
-        String xmlStr = openHttpConnectionToString(httpClientLongConnectNoReadTimeout, getHttpsUrl(true), verb,
+        String xmlStr = openHttpConnectionToString(context.probe || resumeOnly ? httpClientLongConnectTimeout :
+                httpClientLongConnectNoReadTimeout, getHttpsUrl(true), verb,
             "appid=" + appId +
             "&mode=" + context.negotiatedWidth + "x" + context.negotiatedHeight + "x" + fps +
             "&additionalStates=1&sops=" + (enableSops ? 1 : 0) +

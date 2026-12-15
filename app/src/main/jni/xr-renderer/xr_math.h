@@ -51,6 +51,10 @@ XrPosef poseInFrame(XrPosef frame, XrPosef pose);
 // The screen brought round to straight ahead of the origin and square to it,
 // at the same distance and height, with its tilt and roll kept
 XrPosef poseRecentred(XrPosef screen);
+XrPosef orbitPanel(XrPosef panel, XrVector3f pivot, XrQuaternionf turn);
+int wristFacing(XrPosef head, XrVector3f wrist, XrVector3f index, XrVector3f little,
+                int right, XrPosef* badge);
+int aimNear(XrQuaternionf a, XrQuaternionf b);
 
 // How far the head has turned from the way the screen faces, in radians,
 // positive to the viewer's left, in (-pi, pi]

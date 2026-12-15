@@ -52,6 +52,25 @@
             android:summary="@string/summary_seekbar_vr_head_aim_deadzone"
             android:text="@string/suffix_seekbar_vr_head_aim_deadzone"
             android:title="@string/title_seekbar_vr_head_aim_deadzone"/>
+        <CheckBoxPreference
+            android:key="checkbox_vr_head_pointer"
+            android:title="@string/vr_head_pointer"
+            android:defaultValue="false"/>
+        <CheckBoxPreference
+            android:key="checkbox_vr_text_input"
+            android:title="@string/vr_text_input"
+            android:defaultValue="false"/>
+        <PreferenceScreen
+            android:key="vr_secondary_bindings"
+            android:dependency="checkbox_vr_pointer"
+            android:title="@string/vr_secondary_bindings" />
+        <ListPreference
+            android:key="stream_start_input"
+            android:title="@string/profile_input"
+            android:entries="@array/stream_input_names"
+            android:entryValues="@array/stream_input_values"
+            android:summary="%s"
+            android:defaultValue="pointer" />
         <ListPreference
             android:key="list_vr_gamepad_toggle"
             android:title="@string/title_vr_gamepad_toggle"
@@ -59,6 +78,10 @@
             android:entryValues="@array/vr_gamepad_toggle_values"
             android:summary="@string/summary_vr_gamepad_toggle"
             android:defaultValue="menu_grip" />
+        <CheckBoxPreference
+            android:key="checkbox_vr_rate_notices"
+            android:title="@string/vr_rate_notices"
+            android:defaultValue="true"/>
         <CheckBoxPreference
             android:key="checkbox_vr_click_sound"
             android:title="@string/title_vr_click_sound"
@@ -94,7 +117,7 @@
             android:entries="@array/vr_depth_source_names"
             android:entryValues="@array/vr_depth_source_values"
             android:summary="@string/summary_vr_depth_source"
-            android:defaultValue="zipdepth" />
+            android:defaultValue="edgepad" />
         <ListPreference
             android:key="list_vr_env_res"
             android:title="@string/title_vr_env_res"
@@ -174,6 +197,16 @@
     </PreferenceCategory>
     <PreferenceCategory android:title="@string/category_basic_settings"
         android:key="category_basic_settings">
+        <CheckBoxPreference
+            android:key="checkbox_auto_reconnect"
+            android:title="@string/recovery_auto"
+            android:summary="@string/recovery_summary"
+            android:defaultValue="true" />
+        <CheckBoxPreference
+            android:key="checkbox_reconnect_wake"
+            android:title="@string/recovery_wake"
+            android:dependency="checkbox_auto_reconnect"
+            android:defaultValue="false" />
         <ListPreference
             android:key="list_resolution"
             android:title="@string/title_resolution_list"
@@ -181,6 +214,10 @@
             android:entries="@array/resolution_names"
             android:entryValues="@array/resolution_values"
             android:defaultValue="2560x1440" />
+        <Preference
+            android:key="edit_resolution"
+            android:title="@string/custom_resolution"
+            android:summary="3440 × 1440, 2560 × 1080, …" />
         <ListPreference
             android:key="list_fps"
             android:title="@string/title_fps_list"
@@ -476,6 +513,10 @@
             android:title="@string/about_version_no_commit"
             android:selectable="false"
             android:persistent="false" />
+        <Preference
+            android:key="pref_whats_new"
+            android:title="@string/news_title"
+            android:persistent="false" />
         <CheckBoxPreference
             android:key="checkbox_check_updates"
             android:title="@string/title_checkbox_check_updates"
@@ -486,6 +527,12 @@
             android:title="@string/title_about_licence"
             android:persistent="false"
             url="https://github.com/Gilleece/moonlight-android-xr/blob/master/LICENSE.txt"/>
+        <com.limelight.preferences.WebLauncherPreference
+            android:key="pref_about_edgepad"
+            android:title="@string/edgepad_credit"
+            android:summary="@string/edgepad_licence"
+            android:persistent="false"
+            url="https://github.com/tB0nE/nightfall/releases/tag/edgepad-models-2026-10-08"/>
         <Preference
             android:key="pref_bug_report"
             android:title="@string/title_bug_report"

@@ -21,6 +21,12 @@ public final class XrPad {
     public static final short CAPABILITIES =
             MoonBridge.LI_CCAP_ANALOG_TRIGGERS | MoonBridge.LI_CCAP_RUMBLE;
 
+    // Triggers are unsigned bytes. In shared-player mode take the larger
+    // travel, never a bitwise combination of two independent readings.
+    static byte strongerTrigger(byte a, byte b) {
+        return (a & 255) > (b & 255) ? a : b;
+    }
+
     private XrPad() {
     }
 

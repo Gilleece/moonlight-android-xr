@@ -357,3 +357,16 @@ int depthGovernorThrottle(DepthGovernor* g, int64_t nowNs, int worse, int thrott
     // A throttle is the runtime's business, so it never moves the display
     return move == DEPTH_MOVE_DISPLAY ? DEPTH_MOVE_NONE : move;
 }
+
+// React before the display rate drops. Require four healthy windows to
+// restore full room resolution and depth refinement.
+int qualityWindow(int reduced, int verdict, int* pressure) {
+    if (verdict == RATE_WINDOW_FILLING) return reduced;
+    int count = reduced ? 4 : 2;
+    int evidence = reduced ? verdict == RATE_WINDOW_HELD
+                           : verdict == RATE_WINDOW_SLIPPING || verdict == RATE_WINDOW_OVER;
+    *pressure = evidence ? *pressure + 1 : 0;
+    if (*pressure < count) return reduced;
+    *pressure = 0;
+    return !reduced;
+}

@@ -39,6 +39,12 @@ const char* const FRAGMENT_SRC =
     "#extension GL_OES_EGL_image_external_essl3 : require\n"
     "precision highp float;\n"
     "in vec2 v_plain;\n"
+    "uniform vec4 u_crop;\n"
+    "uniform vec3 u_shape;\n"
+    "uniform float u_green;\n"
+    "uniform float u_guard;\n"
+    "uniform bool u_reduced;\n"
+    "vec2 frameUv;\n"
     "uniform samplerExternalOES u_texture;\n"
     "uniform sampler2D u_depth;\n"
     "uniform sampler2D u_offsets;\n"
@@ -90,7 +96,7 @@ const char* const FRAGMENT_SRC =
     "}\n"
     "float depthAt(float x) {\n"
     "    if (u_depthCubic < 0.5) {\n"
-    "        return texture(u_depth, vec2(x, v_plain.y)).a;\n"
+    "        return texture(u_depth, vec2(x, frameUv.y)).a;\n"
     "    }\n"
     "    vec3 sx = splineAxis(x * depthSize.x - 0.5);\n"
     "    vec2 hx = sx.xy * depthTexelX;\n"
@@ -101,18 +107,19 @@ const char* const FRAGMENT_SRC =
     "    return mix(mix(a11, a01, sx.z), mix(a10, a00, sx.z), depthRow.z);\n"
     "}\n"
     "void main() {\n"
+    "    frameUv = u_crop.xy + v_plain * u_crop.zw;\n"
     "    if (u_depthCubic > 0.5) {\n"
     "        depthSize = vec2(textureSize(u_depth, 0));\n"
     "        depthTexelX = 1.0 / depthSize.x;\n"
-    "        vec3 sy = splineAxis(v_plain.y * depthSize.y - 0.5);\n"
+    "        vec3 sy = splineAxis(frameUv.y * depthSize.y - 0.5);\n"
     "        depthRow = vec3(sy.xy / depthSize.y, sy.z);\n"
     "    }\n"
     "    if (u_showDepth > 0.5) {\n"
-    "        float dd = depthAt(v_plain.x);\n"
+    "        float dd = depthAt(frameUv.x);\n"
     "        fragColor = vec4(dd, dd, dd, 1.0);\n"
     "        return;\n"
     "    }\n"
-    "    vec2 tc = v_plain;\n"
+    "    vec2 tc = frameUv;\n"
     // A pixel near a side edge whose shift points outward has nothing in the
     // frame to read, and the clamp below hands it the edge column, so that
     // column gets smeared across the width of the shift. Letting the shift die
@@ -120,7 +127,7 @@ const char* const FRAGMENT_SRC =
     // the picture's edge stays where it is in both eyes. Only across, since
     // the shift is horizontal.
     "    float edgeW = smoothstep(0.0, max(u_edgeFade, 1e-6),\n"
-    "                             min(v_plain.x, 1.0 - v_plain.x));\n"
+    "                             min(frameUv.x, 1.0 - frameUv.x));\n"
     "    float disp = edgeW * u_disparity;\n"
     "    if (u_occlusion > 0.5) {\n"
     // The offset map already picked the right surface. All that is left is
@@ -130,17 +137,18 @@ const char* const FRAGMENT_SRC =
     // it to well under a pixel.
     "        int reach = int(ceil(abs(u_dispTexels)\n"
     "                        * max(u_convergence, 1.0 - u_convergence))) + 2;\n"
-    "        vec2 enc = texture(u_offsets, v_plain).rg;\n"
+    "        vec2 enc = texture(u_offsets, frameUv).rg;\n"
     "        float off = (u_eyeIndex < 0.5 ? enc.r : enc.g) - 0.5;\n"
-    "        tc.x = v_plain.x + edgeW * off * 2.0 * float(reach) / u_lowResWidth;\n"
+    "        tc.x = frameUv.x + edgeW * off * 2.0 * float(reach) / u_lowResWidth;\n"
     "        float h = 1.0 / u_frameWidth;\n"
     "        for (int i = 0; i < 2; i++) {\n"
+    "            if (i == 1 && u_reduced) break;\n"
     // Where the sample lands comes from d0 alone, so only it takes the cubic
     // read. The pair either side only scales the step.
     "            float d0 = depthAt(tc.x);\n"
-    "            float dm = texture(u_depth, vec2(tc.x - h, v_plain.y)).a;\n"
-    "            float dp = texture(u_depth, vec2(tc.x + h, v_plain.y)).a;\n"
-    "            float e = (tc.x - v_plain.x) + disp * (d0 - u_convergence);\n"
+    "            float dm = texture(u_depth, vec2(tc.x - h, frameUv.y)).a;\n"
+    "            float dp = texture(u_depth, vec2(tc.x + h, frameUv.y)).a;\n"
+    "            float e = (tc.x - frameUv.x) + disp * (d0 - u_convergence);\n"
     "            float slope = 1.0 + disp * (dp - dm) / (2.0 * h);\n"
     "            if (abs(slope) < 0.25) {\n"
     "                slope = 0.25;\n"
@@ -149,7 +157,23 @@ const char* const FRAGMENT_SRC =
     "        }\n"
     "    }\n"
     "    else {\n"
-    "        tc.x -= disp * (depthAt(v_plain.x) - u_convergence);\n"
+    "        tc.x -= disp * (depthAt(frameUv.x) - u_convergence);\n"
+    "    }\n"
+    "    if (u_guard > 0.5) {\n"
+    "        float h = 2.0 / u_frameWidth;\n"
+    "        float a = clamp(tc.x - h, h, 1.0 - h);\n"
+    "        float b = clamp(tc.x + h, h, 1.0 - h);\n"
+    "        float za = texture(u_depth, vec2(a, tc.y)).a;\n"
+    "        float zb = texture(u_depth, vec2(b, tc.y)).a;\n"
+    "        // A large positive forward slope stretches an edge across a gap.\n"
+    "        // Only pull towards the farther sample on a contrasting boundary.\n"
+    "        float stretch = smoothstep(0.6, 2.2, disp * (zb - za) / (2.0 * h));\n"
+    "        if (stretch > 0.0) {\n"
+    "            vec3 ca = texture(u_texture, (u_texmatrix * vec4(a, tc.y, 0.0, 1.0)).xy).rgb;\n"
+    "            vec3 cb = texture(u_texture, (u_texmatrix * vec4(b, tc.y, 0.0, 1.0)).xy).rgb;\n"
+    "            float contrast = abs(dot(ca - cb, vec3(0.213, 0.715, 0.072)));\n"
+    "            tc.x = mix(tc.x, za < zb ? a : b, stretch * smoothstep(0.12, 0.5, contrast));\n"
+    "        }\n"
     "    }\n"
     "    if (u_barTest > 0.5) {\n"
     "        float b = 1.0 - step(0.004, abs(tc.x - 0.5));\n"
@@ -164,10 +188,22 @@ const char* const FRAGMENT_SRC =
     "    fragColor = texture(u_texture, (u_texmatrix * vec4(tc, 0.0, 1.0)).xy);\n"
     // On the colour alone, after the shift, so where things sit in each eye
     // is the same graded or not
+    "    float coverage = 1.0;\n"
+    "    if (u_green > 0.5) {\n"
+    "        float green = fragColor.g - max(fragColor.r, fragColor.b);\n"
+    "        coverage = 1.0 - smoothstep(0.10, 0.36, green);\n"
+    "        fragColor.g -= max(0.0, green) * (1.0 - coverage);\n"
+    "    }\n"
+    "    if (u_shape.x + u_shape.y > 0.0) {\n"
+    "        vec2 size = vec2(1.0, u_shape.z) / min(1.0, u_shape.z);\n"
+    "        vec2 d = (abs(v_plain - 0.5) - 0.5) * size + u_shape.x;\n"
+    "        float inside = u_shape.x - length(max(d, 0.0)) - min(max(d.x, d.y), 0.0);\n"
+    "        coverage *= smoothstep(0.0, max(fwidth(inside), u_shape.y), inside);\n"
+    "    }\n"
     "    if (u_gradeOn > 0.5) {\n"
     "        fragColor.rgb = grade(fragColor.rgb);\n"
     "    }\n"
-    "    fragColor.rgb *= u_tint;\n"
+    "    fragColor = vec4(fragColor.rgb * u_tint * coverage, coverage);\n"
     "}\n";
 
 // Joint bilateral upsample of the depth map. The model output is a few
@@ -542,6 +578,13 @@ const char* const GLOW_FRAGMENT_SRC =
     "    vec3 color;\n"
     "    if (u_blur > 0.5) {\n"
     "        color = blurredSpline(fuv);\n"
+    "        if (u_blur > 1.5) {\n"
+    "            // A second, wider lobe follows the border without spreading\n"
+    "            // bright corners across the entire screen.\n"
+    "            vec2 tangent = normalize(vec2(uv.y - 0.5, 0.5 - uv.x) + vec2(0.0001));\n"
+    "            vec2 spread = tangent * 0.045;\n"
+    "            color = 0.5 * color + 0.25 * (spline(fuv - spread) + spline(fuv + spread));\n"
+    "        }\n"
     "    }\n"
     "    else {\n"
     "        color = spline(fuv);\n"
@@ -553,7 +596,7 @@ const char* const GLOW_FRAGMENT_SRC =
     // line of its own. Squared to keep about the strength the plain curve had.
     "    float s = t * t * (3.0 - 2.0 * t);\n"
     "    float fall = (1.0 - s) * (1.0 - s);\n"
-    "    float a = fall * u_intensity;\n"
+    "    float a = (u_blur > 1.5 ? mix(fall, 1.0 - s, 0.35) : fall) * u_intensity;\n"
     // Premultiplied, which is what the runtime composites the panel art as
     "    fragColor = vec4(color * a, a);\n"
     "}\n";
@@ -668,8 +711,7 @@ const char* const VIDEO_PROJ_FRAGMENT_SRC =
     "out vec4 fragColor;\n"
     "void main() {\n"
     "    vec2 uv = clamp(v_texcoord, u_clamp.xy, u_clamp.zw);\n"
-    // One tap: the mip chain and the anisotropy do the minifying. Opaque
-    // across the screen, nothing round it, which is premultiplied as it
-    // stands.
-    "    fragColor = vec4(texture(u_picture, uv).rgb, 1.0);\n"
+    // One tap: the mip chain and the anisotropy do the minifying. Keep the premultiplied
+    // coverage from rounded corners, feathering and chroma key.
+    "    fragColor = texture(u_picture, uv);\n"
     "}\n";
