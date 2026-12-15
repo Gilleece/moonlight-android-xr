@@ -50,6 +50,7 @@
 #include "xr_controller.h"
 #include "xr_headaim.h"
 #include "xr_gamepad.h"
+#include "xr_videoproj.h"
 
 #define TAG "moonlight-xr"
 
@@ -425,6 +426,10 @@ typedef struct XrCompositionLayerSettingsFB {
 // EXIT_KNOB_DELAY_NS after it is first focused, as the system menu's quit does.
 #define PROP_START_FAIL "debug.moonlight.xrfail"
 #define EXIT_KNOB_DELAY_NS 5000000000LL
+// 1 puts the stereo picture up as one projection layer in passthrough on any
+// runtime, 0 never, and unset leaves it to the runtime (xr_videopass.c). Read
+// at session start.
+#define PROP_PROJVIDEO "debug.moonlight.projvideo"
 
 // What the session asks the runtime's performance levels for
 #define PERF_LEVEL_NONE 0
@@ -1326,6 +1331,43 @@ typedef struct {
     int64_t modelGpuTotalNs;
     long modelGpuSamples;
     long modelGpuDropped;
+    // The stereo picture as one projection layer rather than a LEFT and a
+    // RIGHT layer, for the runtime that drops passthrough under those
+    // (xr_videopass.c). Whether the session does it at all, decided once from
+    // the runtime's name, and whether the debug knob decided instead.
+    int videoProjection;
+    int videoProjKnob;
+    // What its pass draws with, made the first frame that takes the route: the
+    // texture the warp draws into in place of the video swapchain, the
+    // program, and a side by side swapchain cleared to nothing round the
+    // picture. One failure puts the picture back on the per eye layers.
+    GLuint videoProjTexture;
+    GLuint videoProjProgram;
+    GLint videoProjViewProjUniform;
+    GLint videoProjClampUniform;
+    XrSwapchain videoProjSwapchain;
+    uint32_t videoProjImageCount;
+    XrSwapchainImageOpenGLESKHR* videoProjImages;
+    GLuint videoProjFbo;
+    int videoProjEyeWidth;
+    int videoProjEyeHeight;
+    int videoProjReady;
+    int videoProjFailed;
+    // The last warp went into the texture above rather than the swapchain, so
+    // the layers show the pass's image; and that image holds the picture, with
+    // the eyes and the space it was drawn from
+    int videoProjActive;
+    int videoProjRendered;
+    XrView videoProjViews[ROOM_EYES];
+    XrSpace videoProjSpace;
+    // Its own pair of timer queries, as the models have
+    GLuint videoProjTimerQueries[2];
+    int videoProjTimerSlot;
+    int videoProjTimerPending[2];
+    int videoProjTimerPendingFrames[2];
+    int64_t videoProjGpuTotalNs;
+    long videoProjGpuSamples;
+    long videoProjGpuDropped;
     // Each hand's grip this frame where its model shows, whether any does,
     // and what the log last said
     XrAction gripAction;
@@ -1726,6 +1768,15 @@ void worldEyeSize(XrCtx* ctx, int* outW, int* outH);
 // xr_model.c: the bundled controller model
 void updateControllerModels(XrCtx* ctx);
 void renderControllerModels(XrCtx* ctx);
+
+// xr_videopass.c: the stereo picture as a projection layer, on the runtime
+// that loses passthrough under per eye layers
+int videoProjWanted(XrCtx* ctx, int eyes);
+int initVideoProjection(XrCtx* ctx);
+void videoProjFollow(XrCtx* ctx);
+void videoProjDrawn(XrCtx* ctx, int toProjection);
+void renderVideoProjection(XrCtx* ctx, XrSpace space, XrPosef screen, float width,
+                           float height, int curved, int eyeSwap);
 
 // xr_input.c: actions, hands, the ray and the per frame input pass
 int initXrInput(XrCtx* ctx);

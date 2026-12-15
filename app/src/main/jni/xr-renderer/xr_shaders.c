@@ -640,3 +640,36 @@ const char* const MODEL_FRAGMENT_SRC =
     "void main() {\n"
     "    fragColor = vec4(v_color, 1.0);\n"
     "}\n";
+
+// The stereo picture drawn onto its screen for the projection layer that
+// stands in for the per eye layers, one eye's half of the warped image at a
+// time
+const char* const VIDEO_PROJ_VERTEX_SRC =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "in vec3 a_position;\n"
+    "in vec2 a_texcoord;\n"
+    "uniform mat4 u_viewproj;\n"
+    "out vec2 v_texcoord;\n"
+    "void main() {\n"
+    "    v_texcoord = a_texcoord;\n"
+    "    gl_Position = u_viewproj * vec4(a_position, 1.0);\n"
+    "}\n";
+
+const char* const VIDEO_PROJ_FRAGMENT_SRC =
+    "#version 300 es\n"
+    // High, since mediump cannot place a sample to the texel across an image
+    // two pictures wide
+    "precision highp float;\n"
+    "in vec2 v_texcoord;\n"
+    "uniform sampler2D u_picture;\n"
+    // The eye's own rectangle, half a texel in, so the filter never reads the
+    // other eye's picture across the seam
+    "uniform vec4 u_clamp;\n"
+    "out vec4 fragColor;\n"
+    "void main() {\n"
+    "    vec2 uv = clamp(v_texcoord, u_clamp.xy, u_clamp.zw);\n"
+    // Opaque across the screen, nothing round it, which is premultiplied as
+    // it stands
+    "    fragColor = vec4(texture(u_picture, uv).rgb, 1.0);\n"
+    "}\n";

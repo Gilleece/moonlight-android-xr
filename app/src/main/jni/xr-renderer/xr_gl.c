@@ -405,6 +405,11 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
     if (roomOn) {
         prepareRoom(ctx);
     }
+    // On the runtime that loses passthrough under per eye layers, a stereo
+    // picture in passthrough is drawn into the projection pass's own texture
+    // instead of the video swapchain (xr_videopass.c), made here for the same
+    // reason. Never anywhere else.
+    int toProjection = videoProjWanted(ctx, warping ? 2 : 1) && initVideoProjection(ctx);
 
     if (timing && !ctx->timerPending[ctx->timerSlot]) {
         pfnBeginQuery(GL_TIME_ELAPSED_EXT, ctx->timerQueries[ctx->timerSlot]);
@@ -444,7 +449,8 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
 
     uint32_t imageIndex = 0;
     XrSwapchainImageAcquireInfo acquireInfo = { XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
-    if (!checkXr(xrAcquireSwapchainImage(ctx->swapchain, &acquireInfo, &imageIndex), "acquire image")) {
+    if (!toProjection && !checkXr(xrAcquireSwapchainImage(ctx->swapchain, &acquireInfo,
+                                                          &imageIndex), "acquire image")) {
         // The query opened above must not be left standing on this early out,
         // or the next frame's begin would nest inside it
         if (timing && !ctx->timerPending[ctx->timerSlot]) {
@@ -455,13 +461,16 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
         }
         return;
     }
-    XrSwapchainImageWaitInfo waitInfo = { XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
-    waitInfo.timeout = XR_INFINITE_DURATION;
-    xrWaitSwapchainImage(ctx->swapchain, &waitInfo);
+    if (!toProjection) {
+        XrSwapchainImageWaitInfo waitInfo = { XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
+        waitInfo.timeout = XR_INFINITE_DURATION;
+        xrWaitSwapchainImage(ctx->swapchain, &waitInfo);
+    }
 
     glBindFramebuffer(GL_FRAMEBUFFER, ctx->fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                           ctx->swapchainImages[imageIndex].image, 0);
+                           toProjection ? ctx->videoProjTexture
+                                        : ctx->swapchainImages[imageIndex].image, 0);
 
     if (ctx->srgbWriteControl) {
         glDisable(GL_FRAMEBUFFER_SRGB_EXT);
@@ -625,10 +634,13 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-    XrSwapchainImageReleaseInfo releaseInfo = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
-    xrReleaseSwapchainImage(ctx->swapchain, &releaseInfo);
+    if (!toProjection) {
+        XrSwapchainImageReleaseInfo releaseInfo = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
+        xrReleaseSwapchainImage(ctx->swapchain, &releaseInfo);
+    }
     // What the layers show from here on
     ctx->drawnEyes = eyes;
+    videoProjDrawn(ctx, toProjection);
 
     // Close this frame's query and collect whichever earlier one has landed.
     // Never blocks: an unfinished query is simply left for a later frame.

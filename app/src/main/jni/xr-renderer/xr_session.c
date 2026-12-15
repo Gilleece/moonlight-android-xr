@@ -396,6 +396,9 @@ static int initXrInstance(XrCtx* ctx) {
                  (unsigned)XR_VERSION_MINOR(instanceProps.runtimeVersion),
                  (unsigned)XR_VERSION_PATCH(instanceProps.runtimeVersion));
         LOGEV("runtime %s", ctx->runtimeLabel);
+        // Android XR drops passthrough under per eye layers, so the stereo
+        // picture goes up as one projection layer there (xr_videopass.c)
+        ctx->videoProjection = videoProjRuntime(instanceProps.runtimeName);
     }
 
     XrSystemGetInfo systemInfo = { XR_TYPE_SYSTEM_GET_INFO };
@@ -561,6 +564,9 @@ static int initXrSession(XrCtx* ctx) {
     }
 
     readStartKnobs(ctx);
+    LOGEV("stereo picture as a projection layer: %s%s", ctx->videoProjection ? "on" : "off",
+          ctx->videoProjKnob ? " (forced by " PROP_PROJVIDEO ")"
+                             : ctx->videoProjection ? " (Android XR runtime)" : "");
     startDisplay(ctx);
     startPerfLevels(ctx);
     return 1;
@@ -797,6 +803,13 @@ static void destroyCtx(JNIEnv* env, XrCtx* ctx) {
     if (ctx->modelProgram != 0) {
         glDeleteProgram(ctx->modelProgram);
     }
+    // And the stereo picture's projection pass, which exist once its route
+    // has been taken
+    glDeleteFramebuffers(1, &ctx->videoProjFbo);
+    glDeleteTextures(1, &ctx->videoProjTexture);
+    if (ctx->videoProjProgram != 0) {
+        glDeleteProgram(ctx->videoProjProgram);
+    }
     free(ctx->roomModelVerts);
     free(ctx->roomModelIndices);
 
@@ -821,6 +834,7 @@ static void destroyCtx(JNIEnv* env, XrCtx* ctx) {
     destroyArtSwapchain(ctx, &ctx->glowSwapchain, &ctx->glowImages);
     destroyArtSwapchain(ctx, &ctx->roomSwapchain, &ctx->roomImages);
     destroyArtSwapchain(ctx, &ctx->modelSwapchain, &ctx->modelImages);
+    destroyArtSwapchain(ctx, &ctx->videoProjSwapchain, &ctx->videoProjImages);
     destroyArtSwapchain(ctx, &ctx->splashSwapchain, &ctx->splashImages);
     destroyArtSwapchain(ctx, &ctx->toastSwapchain, &ctx->toastImages);
     freeArtSheets(ctx);
@@ -842,6 +856,9 @@ static void destroyCtx(JNIEnv* env, XrCtx* ctx) {
         pfnDeleteQueries(2, ctx->roomTimerQueries);
         if (ctx->modelPassReady) {
             pfnDeleteQueries(2, ctx->modelTimerQueries);
+        }
+        if (ctx->videoProjReady) {
+            pfnDeleteQueries(2, ctx->videoProjTimerQueries);
         }
     }
 

@@ -83,6 +83,14 @@ void readStartKnobs(XrCtx* ctx) {
     if (ctx->perfLevel != perf) {
         LOGEV("performance level knob %d", ctx->perfLevel);
     }
+    // 1 or 0 over the runtime's own answer, so the projection layer route can
+    // be tried on a headset that does not need it
+    int proj = -1;
+    propInt(PROP_PROJVIDEO, &proj, 1);
+    if (proj >= 0) {
+        ctx->videoProjection = proj;
+        ctx->videoProjKnob = 1;
+    }
     char fail[PROP_VALUE_MAX];
     fail[0] = '\0';
     if (__system_property_get(PROP_START_FAIL, fail) > 0 && strcmp(fail, "exit") == 0) {

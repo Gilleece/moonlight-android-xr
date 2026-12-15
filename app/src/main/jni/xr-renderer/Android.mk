@@ -19,6 +19,7 @@ LOCAL_SRC_FILES := xr_log.c \
                    xr_controller.c \
                    xr_headaim.c \
                    xr_gamepad.c \
+                   xr_videoproj.c \
                    xr_shaders.c \
                    xr_session.c \
                    xr_display.c \
@@ -27,6 +28,7 @@ LOCAL_SRC_FILES := xr_log.c \
                    xr_ambilight.c \
                    xr_room.c \
                    xr_model.c \
+                   xr_videopass.c \
                    xr_input.c \
                    xr_ui.c \
                    xr_assets.c \

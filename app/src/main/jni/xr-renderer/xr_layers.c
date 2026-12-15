@@ -49,6 +49,8 @@
 // included, is 21 and comes down to exactly 16; the head locked bar at its
 // fullest is 17 and comes down to 16.
 // Switching the 3D off only ever takes a layer away: both eyes are then one.
+// So does the stereo picture going up as one projection layer, on the runtime
+// that takes it that way (xr_videopass.c).
 // The keyboard sheds the bar furniture and adds only its panel and one ring,
 // so it comes to 9. The report sheet puts the settings panel away and brings
 // the keyboard up under it, so it is the keyboard's 9 and its own sheet: 10.
@@ -83,6 +85,10 @@ typedef struct {
     XrCompositionLayerCylinderKHR glowCylinder;
     XrCompositionLayerQuad video[2];
     XrCompositionLayerCylinderKHR cylinder[2];
+    // The stereo picture as one projection layer, in place of the two eyes on
+    // the runtime that loses passthrough under them
+    XrCompositionLayerProjection videoProj;
+    XrCompositionLayerProjectionView videoProjViews[ROOM_EYES];
     XrCompositionLayerQuad overlay;
     XrCompositionLayerQuad handle;
     XrCompositionLayerQuad envButton;
@@ -250,7 +256,7 @@ static void logWarpStats(XrCtx* ctx) {
         // The room is timed separately, so it is reported separately: kept
         // of harvested, since only a fraction of its queries come back with
         // anything usable in them. Nothing is said when it is not on.
-        char roomLine[128];
+        char roomLine[192];
         roomLine[0] = '\0';
         if (ctx->roomGpuSamples > 0) {
             snprintf(roomLine, sizeof(roomLine), ", room avg %.2f ms (%ld of %ld)",
@@ -269,6 +275,16 @@ static void logWarpStats(XrCtx* ctx) {
                      ", models avg %.2f ms (%ld of %ld)",
                      ctx->modelGpuTotalNs / (double)ctx->modelGpuSamples / 1e6,
                      ctx->modelGpuSamples, ctx->modelGpuSamples + ctx->modelGpuDropped);
+        }
+        // And the stereo picture's projection pass on its route, once a
+        // display frame as well
+        if (ctx->videoProjGpuSamples > 0) {
+            size_t used = strlen(roomLine);
+            snprintf(roomLine + used, sizeof(roomLine) - used,
+                     ", picture proj avg %.2f ms (%ld of %ld)",
+                     ctx->videoProjGpuTotalNs / (double)ctx->videoProjGpuSamples / 1e6,
+                     ctx->videoProjGpuSamples,
+                     ctx->videoProjGpuSamples + ctx->videoProjGpuDropped);
         }
         // Submit is the wall clock around the draw calls, which is only
         // how long the driver took to queue them. GPU is the real cost.
@@ -300,6 +316,9 @@ static void logWarpStats(XrCtx* ctx) {
         ctx->modelGpuTotalNs = 0;
         ctx->modelGpuSamples = 0;
         ctx->modelGpuDropped = 0;
+        ctx->videoProjGpuTotalNs = 0;
+        ctx->videoProjGpuSamples = 0;
+        ctx->videoProjGpuDropped = 0;
     }
 }
 
@@ -425,29 +444,60 @@ static void addGlowLayer(XrCtx* ctx, const FrameView* view, FrameLayers* layers)
     }
 }
 
+// The stereo picture's projection layer, drawn by its own pass from the eyes
+// it carries (xr_videopass.c), alpha blended so whatever is behind shows round
+// the screen. Nothing until the pass has drawn the picture into it.
+static void addVideoProjectionLayer(XrCtx* ctx, FrameLayers* layers) {
+    if (!ctx->videoProjRendered) {
+        return;
+    }
+    XrCompositionLayerProjection* proj = &layers->videoProj;
+    memset(proj, 0, sizeof(*proj));
+    memset(layers->videoProjViews, 0, sizeof(layers->videoProjViews));
+    proj->type = XR_TYPE_COMPOSITION_LAYER_PROJECTION;
+    // The same sharpening and supersampling the eyes' layers carry, which the
+    // extension allows on any layer
+    proj->next = layers->settingsChain;
+    proj->layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+    proj->space = ctx->videoProjSpace;
+    proj->viewCount = ROOM_EYES;
+    proj->views = layers->videoProjViews;
+    for (int eye = 0; eye < ROOM_EYES; eye++) {
+        XrCompositionLayerProjectionView* projView = &layers->videoProjViews[eye];
+        projView->type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+        projView->pose = ctx->videoProjViews[eye].pose;
+        projView->fov = ctx->videoProjViews[eye].fov;
+        projView->subImage.swapchain = ctx->videoProjSwapchain;
+        projView->subImage.imageRect.offset.x = eye * ctx->videoProjEyeWidth;
+        projView->subImage.imageRect.offset.y = 0;
+        projView->subImage.imageRect.extent.width = ctx->videoProjEyeWidth;
+        projView->subImage.imageRect.extent.height = ctx->videoProjEyeHeight;
+        projView->subImage.imageArrayIndex = 0;
+    }
+    pushLayer(ctx, layers, proj);
+}
+
 // The picture, one layer per eye, on a cylinder when it is curved. With the 3D
 // switched off the left half alone is drawn, flat, and goes to both eyes as
 // one layer. What was last drawn decides, not the switch, so a press that
 // lands between two frames never shows an eye the draw has not caught up with.
 static void addVideoLayers(XrCtx* ctx, const FrameView* view, FrameLayers* layers) {
     int viewCount = view->stereo && ctx->drawnEyes == 2 ? 2 : 1;
+    // On the runtime that loses passthrough under per eye layers, the two
+    // eyes were drawn into one projection layer, which goes up in their place
+    if (viewCount == 2 && ctx->videoProjActive) {
+        addVideoProjectionLayer(ctx, layers);
+        return;
+    }
     for (int eye = 0; eye < viewCount; eye++) {
         XrSwapchainSubImage subImage;
         subImage.swapchain = ctx->swapchain;
-        // The swap toggle reroutes which half each eye sees. Any stereo
-        // inversion bug found later is then depth or warp, not routing
-        int half = viewCount == 2 && view->eyeSwap ? (1 - eye) : eye;
-        int x = view->stereo ? half * ctx->videoWidth : 0;
-        int w = ctx->videoWidth;
-        // Both eyes share one chain, side by side, and the compositor's filter
-        // reads a texel past the rectangle it is given, which at the seam is
-        // the other eye's picture. Both ends come in by a texel, so the two
-        // eyes lose the same columns and the crop brings no disparity with it.
-        // The flat picture keeps the same crop, so switching moves nothing.
-        if (view->stereo && ctx->seamInset && w > 2 * SEAM_INSET_TEXELS) {
-            x += SEAM_INSET_TEXELS;
-            w -= 2 * SEAM_INSET_TEXELS;
-        }
+        // Which half each eye sees and the crop at the seam, shared with the
+        // projection layer's pass so the two can never disagree
+        int x;
+        int w;
+        videoEyeRect(ctx->videoWidth, view->stereo, viewCount, view->eyeSwap,
+                     ctx->seamInset ? SEAM_INSET_TEXELS : 0, eye, &x, &w);
         subImage.imageRect.offset.x = x;
         subImage.imageRect.offset.y = 0;
         subImage.imageRect.extent.width = w;
@@ -1402,6 +1452,9 @@ static void addSplashLayers(XrCtx* ctx, FrameLayers* layers, int64_t now) {
 #define LAYERS_SAID_GAP_NS 2000000000LL
 
 static int isVideoLayer(const FrameLayers* layers, const XrCompositionLayerBaseHeader* layer) {
+    if (layer == (const XrCompositionLayerBaseHeader*)&layers->videoProj) {
+        return 1;
+    }
     for (int eye = 0; eye < 2; eye++) {
         if (layer == (const XrCompositionLayerBaseHeader*)&layers->video[eye]
                 || layer == (const XrCompositionLayerBaseHeader*)&layers->cylinder[eye]) {
@@ -1539,6 +1592,10 @@ Java_com_limelight_binding_video_XrRenderer_nativeEndFrame(JNIEnv* env, jobject 
     // Where the controllers are this frame, before anything draws them
     updateControllerModels(ctx);
 
+    // Passthrough switched on a still picture, on the runtime that takes the
+    // stereo picture as a projection layer, moves where the warp has to draw
+    videoProjFollow(ctx);
+
     // A switch of the 3D redraws the frame already latched, since the decoder
     // sends nothing while the picture stands still
     int redraw = ctx->warpRedraw && ctx->everRendered;
@@ -1619,6 +1676,14 @@ Java_com_limelight_binding_video_XrRenderer_nativeEndFrame(JNIEnv* env, jobject 
                 || ctx->hoverKind == HOVER_RAYBUTTON
                 || ctx->hoverKind == HOVER_AIMBUTTON
                 || ctx->hoverKind == HOVER_PADBUTTON);
+
+    // The stereo picture's own pass while its route is on, every display
+    // frame and with the screen where it is now, since its layer is drawn
+    // from where the eyes are. Does nothing off the route.
+    if (!splashUp && ctx->everRendered && ctx->shouldRender) {
+        renderVideoProjection(ctx, view.space, view.screenPose, view.screenWidth,
+                              view.screenHeight, view.screenCurved, view.eyeSwap);
+    }
 
     XrFrameEndInfo endInfo = { XR_TYPE_FRAME_END_INFO };
     endInfo.displayTime = ctx->predictedDisplayTime;
