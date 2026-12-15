@@ -54,3 +54,43 @@ int videoProjSurface(XrPosef screen, float width, float height, float radius, in
     }
     return count;
 }
+
+void videoProjEyeSize(int recW, int recH, int maxW, int maxH, int roomW, int roomH,
+                      int percent, int* outW, int* outH) {
+    int w = roomW;
+    int h = roomH;
+    if (recW > 0 && recH > 0) {
+        double scale = percent / 100.0;
+        if (maxW > 0 && recW * scale > maxW) {
+            scale = (double)maxW / recW;
+        }
+        if (maxH > 0 && recH * scale > maxH) {
+            scale = (double)maxH / recH;
+        }
+        w = (int)(recW * scale + 0.5);
+        h = (int)(recH * scale + 0.5);
+        // The rounding can never carry a side past the max
+        if (maxW > 0 && w > maxW) {
+            w = maxW;
+        }
+        if (maxH > 0 && h > maxH) {
+            h = maxH;
+        }
+        if (w < roomW) {
+            w = roomW;
+        }
+        if (h < roomH) {
+            h = roomH;
+        }
+    }
+    *outW = w;
+    *outH = h;
+}
+
+int videoProjMipLevels(int w, int h) {
+    int levels = 1;
+    for (int side = w > h ? w : h; side > 1; side >>= 1) {
+        levels++;
+    }
+    return levels;
+}

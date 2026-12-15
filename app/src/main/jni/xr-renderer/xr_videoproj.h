@@ -1,8 +1,9 @@
 // The stereo picture as one two view projection layer, for a runtime that
 // stops blending passthrough under per eye layers: when that is done, which
-// part of the side by side image each eye is shown, and the surface each eye
-// draws it on. Plain arithmetic over values handed in, no GL, no OpenXR calls
-// and no context, so the host tests reach all of it.
+// part of the side by side image each eye is shown, the surface each eye
+// draws it on, and how big the pass draws. Plain arithmetic over values
+// handed in, no GL, no OpenXR calls and no context, so the host tests reach
+// all of it.
 
 #ifndef XR_VIDEOPROJ_H
 #define XR_VIDEOPROJ_H
@@ -23,7 +24,8 @@ int videoProjRoute(int gate, int passthrough, int stereo, int eyes);
 // The part of the side by side image one eye is shown, as x and width in
 // texels: its own half, the other half with the eyes swapped, or the left half
 // alone when one flat picture goes to both eyes. A stereo chain comes in by
-// inset texels at both ends.
+// inset texels at both ends. The projection route keeps each half in a texture
+// of its own, and x / videoWidth says which.
 void videoEyeRect(int videoWidth, int stereo, int eyes, int eyeSwap, int inset, int eye,
                   int* outX, int* outW);
 
@@ -43,5 +45,22 @@ void videoEyeRect(int videoWidth, int stereo, int eyes, int eyeSwap, int inset, 
 // how many.
 int videoProjSurface(XrPosef screen, float width, float height, float radius, int curved,
                      float s0, float s1, float* out);
+
+// The pass's eye image as a percent of the runtime's recommended size. Bigger
+// than the room's, since it carries a picture several times wider than the
+// part of the eye it covers. Debug builds can move it within the bounds.
+#define VIDEO_PROJ_EYE_PERCENT 140
+#define VIDEO_PROJ_EYE_PERCENT_MIN 50
+#define VIDEO_PROJ_EYE_PERCENT_MAX 300
+
+// The size of the pass's eye image: the recommended size scaled by percent,
+// both sides by the same amount, brought down until neither passes the
+// runtime's max (0 for none), and never below the room's eye size. A runtime
+// that recommends nothing gets the room's.
+void videoProjEyeSize(int recW, int recH, int maxW, int maxH, int roomW, int roomH,
+                      int percent, int* outW, int* outH);
+
+// How many levels a full mip chain of a w by h texture has
+int videoProjMipLevels(int w, int h);
 
 #endif

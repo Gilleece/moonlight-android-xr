@@ -642,8 +642,7 @@ const char* const MODEL_FRAGMENT_SRC =
     "}\n";
 
 // The stereo picture drawn onto its screen for the projection layer that
-// stands in for the per eye layers, one eye's half of the warped image at a
-// time
+// stands in for the per eye layers, one eye's warped picture at a time
 const char* const VIDEO_PROJ_VERTEX_SRC =
     "#version 300 es\n"
     "precision highp float;\n"
@@ -658,18 +657,19 @@ const char* const VIDEO_PROJ_VERTEX_SRC =
 
 const char* const VIDEO_PROJ_FRAGMENT_SRC =
     "#version 300 es\n"
-    // High, since mediump cannot place a sample to the texel across an image
-    // two pictures wide
+    // High, since mediump cannot place a sample to the texel across a 4K
+    // picture
     "precision highp float;\n"
     "in vec2 v_texcoord;\n"
     "uniform sampler2D u_picture;\n"
-    // The eye's own rectangle, half a texel in, so the filter never reads the
-    // other eye's picture across the seam
+    // The eye's rectangle, seam crop and all, half a texel in, which also
+    // holds the edge pixels the multisampling shades from past the screen
     "uniform vec4 u_clamp;\n"
     "out vec4 fragColor;\n"
     "void main() {\n"
     "    vec2 uv = clamp(v_texcoord, u_clamp.xy, u_clamp.zw);\n"
-    // Opaque across the screen, nothing round it, which is premultiplied as
-    // it stands
+    // One tap: the mip chain and the anisotropy do the minifying. Opaque
+    // across the screen, nothing round it, which is premultiplied as it
+    // stands.
     "    fragColor = vec4(texture(u_picture, uv).rgb, 1.0);\n"
     "}\n";

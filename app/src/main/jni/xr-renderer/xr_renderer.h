@@ -430,6 +430,9 @@ typedef struct XrCompositionLayerSettingsFB {
 // runtime, 0 never, and unset leaves it to the runtime (xr_videopass.c). Read
 // at session start.
 #define PROP_PROJVIDEO "debug.moonlight.projvideo"
+// Percent of the recommended eye size that layer's pass draws at, 50 to 300,
+// over the shipped VIDEO_PROJ_EYE_PERCENT. Read at session start.
+#define PROP_PROJSCALE "debug.moonlight.projscale"
 
 // What the session asks the runtime's performance levels for
 #define PERF_LEVEL_NONE 0
@@ -1027,6 +1030,8 @@ typedef struct {
     // driver's most up to ROOM_ANISOTROPY_MAX
     int astcSupported;
     float roomAnisotropy;
+    // The driver's most anisotropic filtering, 1 without the extension
+    float anisotropyMost;
     // Passthrough is just an environment blend mode: with alpha blend the
     // runtime shows the room wherever our layers do not cover. Both headsets
     // offer it, but Meta only turns the cameras on if the manifest asks.
@@ -1338,10 +1343,13 @@ typedef struct {
     int videoProjection;
     int videoProjKnob;
     // What its pass draws with, made the first frame that takes the route: the
-    // texture the warp draws into in place of the video swapchain, the
-    // program, and a side by side swapchain cleared to nothing round the
+    // textures the warp draws into in place of the video swapchain, one per
+    // eye with a full mip chain, so no level ever mixes the two eyes; the
+    // program; and a side by side swapchain cleared to nothing round the
     // picture. One failure puts the picture back on the per eye layers.
-    GLuint videoProjTexture;
+    GLuint videoProjTextures[ROOM_EYES];
+    int videoProjMipLevels;
+    float videoProjAnisotropy;
     GLuint videoProjProgram;
     GLint videoProjViewProjUniform;
     GLint videoProjClampUniform;
@@ -1349,11 +1357,17 @@ typedef struct {
     uint32_t videoProjImageCount;
     XrSwapchainImageOpenGLESKHR* videoProjImages;
     GLuint videoProjFbo;
+    // Samples its swapchain image is drawn with for a smooth screen edge, 0
+    // where the driver cannot render multisampled straight into a texture
+    int videoProjSamples;
     int videoProjEyeWidth;
     int videoProjEyeHeight;
+    // Percent of the recommended eye size it draws at, the shipped
+    // VIDEO_PROJ_EYE_PERCENT unless a debug build's knob moved it
+    int videoProjScalePercent;
     int videoProjReady;
     int videoProjFailed;
-    // The last warp went into the texture above rather than the swapchain, so
+    // The last warp went into the textures above rather than the swapchain, so
     // the layers show the pass's image; and that image holds the picture, with
     // the eyes and the space it was drawn from
     int videoProjActive;
@@ -1775,6 +1789,7 @@ int videoProjWanted(XrCtx* ctx, int eyes);
 int initVideoProjection(XrCtx* ctx);
 void videoProjFollow(XrCtx* ctx);
 void videoProjDrawn(XrCtx* ctx, int toProjection);
+void videoProjMipmaps(XrCtx* ctx);
 void renderVideoProjection(XrCtx* ctx, XrSpace space, XrPosef screen, float width,
                            float height, int curved, int eyeSwap);
 

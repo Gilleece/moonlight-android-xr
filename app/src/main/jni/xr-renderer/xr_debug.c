@@ -91,6 +91,13 @@ void readStartKnobs(XrCtx* ctx) {
         ctx->videoProjection = proj;
         ctx->videoProjKnob = 1;
     }
+    // Percent of the recommended eye size that route's pass draws at
+    int projScale = 0;
+    propInt(PROP_PROJSCALE, &projScale, VIDEO_PROJ_EYE_PERCENT_MAX);
+    if (projScale >= VIDEO_PROJ_EYE_PERCENT_MIN) {
+        ctx->videoProjScalePercent = projScale;
+        LOGEV("stereo picture projection scale knob %d percent", projScale);
+    }
     char fail[PROP_VALUE_MAX];
     fail[0] = '\0';
     if (__system_property_get(PROP_START_FAIL, fail) > 0 && strcmp(fail, "exit") == 0) {

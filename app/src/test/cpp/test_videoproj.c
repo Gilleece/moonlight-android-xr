@@ -97,6 +97,25 @@ static void testEyeRect(void) {
             }
         }
     }
+
+    // The projection route keeps each half in a texture of its own and finds
+    // it as x / width: that must be the half the swap routes the eye to, with
+    // the crop landing wholly inside it
+    for (size_t i = 0; i < sizeof(widths) / sizeof(widths[0]); i++) {
+        int width = widths[i];
+        for (int swap = 0; swap < 2; swap++) {
+            for (int seam = 0; seam < 2; seam++) {
+                for (int eye = 0; eye < 2; eye++) {
+                    videoEyeRect(width, 1, 2, swap, seam, eye, &x, &w);
+                    int half = x / width;
+                    int local = x - half * width;
+                    CHECK(half == (swap ? 1 - eye : eye));
+                    CHECK(local >= 0 && local + w <= width);
+                    CHECK(local == (seam && width > 2 ? 1 : 0));
+                }
+            }
+        }
+    }
 }
 
 // A screen off to one side, turned toward the viewer and tipped down a little,
@@ -200,11 +219,102 @@ static void testCurvedSurface(void) {
     checkCylinder(20.0f, 2.5f);
 }
 
+static void testEyeSize(void) {
+    int w = -1;
+    int h = -1;
+    // The shipped 140 percent of a Quest 3's recommendation, well under its max
+    videoProjEyeSize(1680, 1760, 4096, 4096, 1680, 1760, VIDEO_PROJ_EYE_PERCENT, &w, &h);
+    CHECK(w == 2352 && h == 2464);
+    // Against the standard tier's room cap, which it must never fall under
+    videoProjEyeSize(2000, 2000, 4096, 4096, 1760, 1760, 140, &w, &h);
+    CHECK(w == 2800 && h == 2800);
+    // The max on one side brings both down by the same amount, so the
+    // recommendation's shape is kept
+    videoProjEyeSize(3000, 2500, 3600, 8192, 1760, 1760, 140, &w, &h);
+    CHECK(w == 3600 && h == 3000);
+    videoProjEyeSize(2500, 3000, 8192, 3600, 1760, 1760, 140, &w, &h);
+    CHECK(w == 3000 && h == 3600);
+    // Both maxes in play, the tighter one wins
+    videoProjEyeSize(2000, 2000, 2400, 2200, 1000, 1000, 140, &w, &h);
+    CHECK(w == 2200 && h == 2200);
+    // A runtime that gives no max is not capped
+    videoProjEyeSize(2000, 1000, 0, 0, 1000, 500, 300, &w, &h);
+    CHECK(w == 6000 && h == 3000);
+    // The knob's floor: half the recommendation, held up by the room's size
+    videoProjEyeSize(1680, 1760, 4096, 4096, 1680, 1760, VIDEO_PROJ_EYE_PERCENT_MIN, &w, &h);
+    CHECK(w == 1680 && h == 1760);
+    videoProjEyeSize(3000, 3000, 4096, 4096, 1280, 1280, VIDEO_PROJ_EYE_PERCENT_MIN, &w, &h);
+    CHECK(w == 1500 && h == 1500);
+    // A max under the room's size still leaves the room's size, as the room
+    // itself would be drawn
+    videoProjEyeSize(1680, 1760, 1500, 1500, 1680, 1760, 140, &w, &h);
+    CHECK(w == 1680 && h == 1760);
+    // A runtime that recommends nothing gets the room's size
+    videoProjEyeSize(0, 0, 4096, 4096, 1024, 1024, 140, &w, &h);
+    CHECK(w == 1024 && h == 1024);
+    videoProjEyeSize(1680, 0, 4096, 4096, 1024, 1024, 140, &w, &h);
+    CHECK(w == 1024 && h == 1024);
+
+    // Every sweep stays inside the max and over the room's size, and the
+    // two sides keep the recommendation's shape to within a pixel's rounding
+    const int recs[][2] = { { 1680, 1760 }, { 1920, 1920 }, { 2064, 2208 }, { 2800, 2800 },
+                            { 3552, 3840 } };
+    const int maxes[][2] = { { 0, 0 }, { 4096, 4096 }, { 3000, 3200 }, { 8192, 8192 } };
+    for (size_t r = 0; r < sizeof(recs) / sizeof(recs[0]); r++) {
+        for (size_t m = 0; m < sizeof(maxes) / sizeof(maxes[0]); m++) {
+            for (int pct = VIDEO_PROJ_EYE_PERCENT_MIN; pct <= VIDEO_PROJ_EYE_PERCENT_MAX;
+                    pct += 10) {
+                int recW = recs[r][0];
+                int recH = recs[r][1];
+                int maxW = maxes[m][0];
+                int maxH = maxes[m][1];
+                videoProjEyeSize(recW, recH, maxW, maxH, 1280, 1280, pct, &w, &h);
+                CHECK(w >= 1280 && h >= 1280);
+                if (maxW > 0) {
+                    CHECK(w <= maxW || w == 1280);
+                    CHECK(h <= maxH || h == 1280);
+                }
+                if (w > 1280 && h > 1280) {
+                    double shape = (double)w / h - (double)recW / recH;
+                    CHECK(shape > -0.002 && shape < 0.002);
+                }
+                // Never more than the percent asked for
+                CHECK(w <= (recW * pct + 99) / 100 || w == 1280);
+            }
+        }
+    }
+}
+
+static void testMipLevels(void) {
+    // floor(log2(the longer side)) + 1, by hand for the usual pictures
+    CHECK(videoProjMipLevels(1, 1) == 1);
+    CHECK(videoProjMipLevels(2, 1) == 2);
+    CHECK(videoProjMipLevels(3, 3) == 2);
+    CHECK(videoProjMipLevels(4, 1) == 3);
+    CHECK(videoProjMipLevels(1280, 720) == 11);
+    CHECK(videoProjMipLevels(1920, 1080) == 11);
+    CHECK(videoProjMipLevels(2048, 1080) == 12);
+    CHECK(videoProjMipLevels(2560, 1440) == 12);
+    CHECK(videoProjMipLevels(3840, 2160) == 12);
+    CHECK(videoProjMipLevels(4096, 2160) == 13);
+    // The longer side decides whichever it is
+    CHECK(videoProjMipLevels(720, 1280) == 11);
+    // Against the definition for every side up to past 8K: the last level is
+    // one texel and the one before it is not
+    for (int side = 1; side <= 8200; side++) {
+        int levels = videoProjMipLevels(side, 1);
+        CHECK((side >> (levels - 1)) == 1);
+        CHECK(levels == 1 || (side >> (levels - 2)) > 1);
+    }
+}
+
 int main(void) {
     testRuntime();
     testRoute();
     testEyeRect();
     testFlatSurface();
     testCurvedSurface();
+    testEyeSize();
+    testMipLevels();
     return checksDone("xr_videoproj");
 }

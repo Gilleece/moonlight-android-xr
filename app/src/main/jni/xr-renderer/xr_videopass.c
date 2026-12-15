@@ -2,25 +2,38 @@
 // frame with a LEFT and a RIGHT layer in it without the passthrough blend,
 // quads and cylinders alike, with xrEndFrame succeeding (#18), and blends a
 // projection layer like any other. So on that runtime, with passthrough on
-// and the 3D drawing two eyes, the warp draws into a texture of its own in
-// place of the video swapchain, and every display frame this pass draws each
-// eye's half of it onto the screen where the quad or the cylinder would have
-// shown it, from where the eyes are, over a clear to nothing. Its layer goes
-// up in the eyes' place, alpha blended, so the glow behind it and the room
-// round it still show. Every other layer stays as it was.
+// and the 3D drawing two eyes, the warp draws into textures of its own, one
+// per eye, in place of the video swapchain, and every display frame this pass
+// draws each eye's picture onto the screen where the quad or the cylinder
+// would have shown it, from where the eyes are, over a clear to nothing. Its
+// layer goes up in the eyes' place, alpha blended, so the glow behind it and
+// the room round it still show. Every other layer stays as it was.
 //
 // Every display frame rather than every video frame, as the controller models
 // are: the compositor only turns an image with the head, so one drawn for a
 // picture standing still would lag a lean, and would not follow the screen
-// while it is moved. That is also why the warp draws into a texture of its
+// while it is moved. That is also why the warp draws into textures of its
 // own here: this pass reads the picture on frames the warp never ran, and a
 // swapchain image may not be read once it has been released.
+//
+// The picture is several times wider than the part of the eye it lands on,
+// which a single bilinear tap turns to shimmer, so each eye's texture carries
+// a mip chain built once a video frame, read trilinear and anisotropic, and the
+// screen's edge is drawn multisampled.
 #include "xr_renderer.h"
 #include "xr_shaders.h"
 
 // The clip planes. Nothing it draws is ever at the face or past these.
 #define VIDEO_PROJ_NEAR_M 0.05f
 #define VIDEO_PROJ_FAR_M 200.0f
+// Anisotropy for a screen seen at a slant, and samples for its edge, each up
+// to what the driver offers
+#define VIDEO_PROJ_ANISOTROPY_MAX 8.0f
+#define VIDEO_PROJ_SAMPLES 4
+
+// Draws into a texture multisampled where the driver offers it, resolved as
+// the pass ends, with no buffer of its own to make
+static PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC framebufferTexture2DMultisample;
 
 int videoProjWanted(XrCtx* ctx, int eyes) {
     return !ctx->videoProjFailed
@@ -61,52 +74,80 @@ static int setupVideoProjection(XrCtx* ctx) {
     glUseProgram(program);
     glUniform1i(glGetUniformLocation(program, "u_picture"), 0);
 
-    // The side by side image the video swapchain would have held. Plain RGBA
+    // The two halves the video swapchain would have held, a texture each, so
+    // the mip chain built under each never mixes in the other eye. Plain RGBA
     // rather than sRGB, so a sample hands back the gamma encoded values the
     // warp wrote, which go on into the sRGB swapchain unchanged as they did
-    // through the quads. Linear and clamped, no mipmaps.
-    int texW = ctx->videoWidth * 2;
-    glGenTextures(1, &ctx->videoProjTexture);
+    // through the quads. Trilinear and clamped.
+    ctx->videoProjMipLevels = videoProjMipLevels(ctx->videoWidth, ctx->videoHeight);
+    ctx->videoProjAnisotropy = ctx->anisotropyMost < VIDEO_PROJ_ANISOTROPY_MAX
+            ? ctx->anisotropyMost : VIDEO_PROJ_ANISOTROPY_MAX;
+    glGenTextures(ROOM_EYES, ctx->videoProjTextures);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, ctx->videoProjTexture);
-    // Whatever an earlier call left behind, so the check below is this one's
-    for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; i++) {
-    }
-    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, texW, ctx->videoHeight);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    GLenum error = glGetError();
-    glBindTexture(GL_TEXTURE_2D, 0);
-    if (error != GL_NO_ERROR) {
-        LOGE("stereo picture texture %dx%d refused, GL error 0x%x", texW, ctx->videoHeight,
-             error);
-        return 0;
-    }
-    // Checked on the warp's own framebuffer, which is where it is drawn into
-    glBindFramebuffer(GL_FRAMEBUFFER, ctx->fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                           ctx->videoProjTexture, 0);
-    GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    if (status != GL_FRAMEBUFFER_COMPLETE) {
-        LOGE("stereo picture texture framebuffer incomplete: 0x%x", status);
-        return 0;
+    for (int eye = 0; eye < ROOM_EYES; eye++) {
+        glBindTexture(GL_TEXTURE_2D, ctx->videoProjTextures[eye]);
+        // Whatever an earlier call left behind, so the check below is this one's
+        for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; i++) {
+        }
+        glTexStorage2D(GL_TEXTURE_2D, ctx->videoProjMipLevels, GL_RGBA8, ctx->videoWidth,
+                       ctx->videoHeight);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        if (ctx->videoProjAnisotropy > 1.0f) {
+            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT,
+                            ctx->videoProjAnisotropy);
+        }
+        GLenum error = glGetError();
+        glBindTexture(GL_TEXTURE_2D, 0);
+        if (error != GL_NO_ERROR) {
+            LOGE("stereo picture texture %dx%d with %d levels refused, GL error 0x%x",
+                 ctx->videoWidth, ctx->videoHeight, ctx->videoProjMipLevels, error);
+            return 0;
+        }
+        // Checked on the warp's own framebuffer, which is where it is drawn into
+        glBindFramebuffer(GL_FRAMEBUFFER, ctx->fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               ctx->videoProjTextures[eye], 0);
+        GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+            LOGE("stereo picture texture framebuffer incomplete: 0x%x", status);
+            return 0;
+        }
     }
 
-    // The layer's image, the room's size, a half per eye
+    // The layer's image, a half per eye, bigger than the room's since the
+    // picture it carries is several times wider than the part of the eye it
+    // covers
+    int roomW;
+    int roomH;
+    worldEyeSize(ctx, &roomW, &roomH);
     int eyeW;
     int eyeH;
-    worldEyeSize(ctx, &eyeW, &eyeH);
+    videoProjEyeSize(ctx->recommendedEyeWidth, ctx->recommendedEyeHeight, ctx->maxEyeWidth,
+                     ctx->maxEyeHeight, roomW, roomH, ctx->videoProjScalePercent, &eyeW, &eyeH);
     if (!createArtSwapchain(ctx, eyeW * ROOM_EYES, eyeH, "create stereo picture swapchain",
                             &ctx->videoProjSwapchain, &ctx->videoProjImages,
                             &ctx->videoProjImageCount)) {
         return 0;
     }
     LOGEV("swapchains alive %d with the stereo picture's", ctx->swapchainsAlive);
-    // One surface and no depth, so the colour is all it needs
+    // One surface and no depth, so the colour is all it needs, multisampled
+    // where the driver can resolve straight into the swapchain's image
     glGenFramebuffers(1, &ctx->videoProjFbo);
+    ctx->videoProjSamples = 0;
+    const char* glExts = (const char*)glGetString(GL_EXTENSIONS);
+    if (glExts != NULL && strstr(glExts, "GL_EXT_multisampled_render_to_texture") != NULL) {
+        framebufferTexture2DMultisample = (PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC)
+                eglGetProcAddress("glFramebufferTexture2DMultisampleEXT");
+        GLint most = 0;
+        glGetIntegerv(GL_MAX_SAMPLES_EXT, &most);
+        if (framebufferTexture2DMultisample != NULL && most > 1) {
+            ctx->videoProjSamples = most < VIDEO_PROJ_SAMPLES ? most : VIDEO_PROJ_SAMPLES;
+        }
+    }
     if (ctx->timerSupported) {
         pfnGenQueries(2, ctx->videoProjTimerQueries);
     }
@@ -133,9 +174,19 @@ int initVideoProjection(XrCtx* ctx) {
         return 0;
     }
     ctx->videoProjReady = 1;
-    LOGEV("stereo picture projection pass ready at %dx%d per eye, from %dx%d",
-          ctx->videoProjEyeWidth, ctx->videoProjEyeHeight, ctx->videoWidth * 2,
-          ctx->videoHeight);
+    char msaa[16];
+    if (ctx->videoProjSamples > 1) {
+        snprintf(msaa, sizeof(msaa), "%dx msaa", ctx->videoProjSamples);
+    }
+    else {
+        snprintf(msaa, sizeof(msaa), "no msaa");
+    }
+    LOGEV("stereo picture projection pass ready at %dx%d per eye, %s, mipmaps, anisotropy "
+          "%.0f, from two %dx%d eyes with %d levels; %d percent of the recommended %dx%d",
+          ctx->videoProjEyeWidth, ctx->videoProjEyeHeight, msaa,
+          (double)ctx->videoProjAnisotropy, ctx->videoWidth, ctx->videoHeight,
+          ctx->videoProjMipLevels, ctx->videoProjScalePercent, ctx->recommendedEyeWidth,
+          ctx->recommendedEyeHeight);
     return 1;
 }
 
@@ -162,6 +213,17 @@ void videoProjDrawn(XrCtx* ctx, int toProjection) {
     if (!toProjection) {
         ctx->videoProjRendered = 0;
     }
+}
+
+// Each eye's mip chain, built from the picture the warp has just drawn into
+// its top level, once a video frame rather than once a display frame
+void videoProjMipmaps(XrCtx* ctx) {
+    glActiveTexture(GL_TEXTURE0);
+    for (int eye = 0; eye < ROOM_EYES; eye++) {
+        glBindTexture(GL_TEXTURE_2D, ctx->videoProjTextures[eye]);
+        glGenerateMipmap(GL_TEXTURE_2D);
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 // Where both eyes are this frame, in the space the picture is placed in
@@ -245,10 +307,25 @@ void renderVideoProjection(XrCtx* ctx, XrSpace space, XrPosef screen, float widt
     }
 
     glBindFramebuffer(GL_FRAMEBUFFER, ctx->videoProjFbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                           ctx->videoProjImages[index].image, 0);
+    GLuint image = ctx->videoProjImages[index].image;
+    if (ctx->videoProjSamples > 1) {
+        framebufferTexture2DMultisample(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                        image, 0, ctx->videoProjSamples);
+    }
+    else {
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image, 0);
+    }
     if (!ctx->videoProjRendered) {
         GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        // A driver that offers the multisampled attachment and then refuses it
+        // gets the plain one for the rest of the session
+        if (status != GL_FRAMEBUFFER_COMPLETE && ctx->videoProjSamples > 1) {
+            LOGW("stereo picture framebuffer with %dx msaa incomplete: 0x%x, drawing without",
+                 ctx->videoProjSamples, status);
+            ctx->videoProjSamples = 0;
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image, 0);
+            status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        }
         if (status != GL_FRAMEBUFFER_COMPLETE) {
             LOGE("stereo picture framebuffer incomplete: 0x%x", status);
         }
@@ -263,8 +340,7 @@ void renderVideoProjection(XrCtx* ctx, XrSpace space, XrPosef screen, float widt
 
     glUseProgram(ctx->videoProjProgram);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, ctx->videoProjTexture);
-    float texW = (float)(ctx->videoWidth * 2);
+    float texW = (float)ctx->videoWidth;
     float texH = (float)ctx->videoHeight;
     int inset = ctx->seamInset ? SEAM_INSET_TEXELS : 0;
     float verts[VIDEO_PROJ_MAX_VERTICES * VIDEO_PROJ_VERTEX_FLOATS];
@@ -277,10 +353,14 @@ void renderVideoProjection(XrCtx* ctx, XrSpace space, XrPosef screen, float widt
         glViewport(eye * ctx->videoProjEyeWidth, 0, ctx->videoProjEyeWidth,
                    ctx->videoProjEyeHeight);
         // The same part of the image addVideoLayers would hand this eye's
-        // quad, swap and seam crop included
+        // quad, swap and seam crop included, read from whichever half's
+        // texture that falls in
         int x;
         int w;
         videoEyeRect(ctx->videoWidth, 1, 2, eyeSwap, inset, eye, &x, &w);
+        int half = x / ctx->videoWidth;
+        x -= half * ctx->videoWidth;
+        glBindTexture(GL_TEXTURE_2D, ctx->videoProjTextures[half]);
         int count = videoProjSurface(screen, width, height, ctx->screenRadius, curved,
                                      (float)x / texW, (float)(x + w) / texW, verts);
         glUniform4f(ctx->videoProjClampUniform, ((float)x + 0.5f) / texW, 0.5f / texH,
@@ -302,7 +382,7 @@ void renderVideoProjection(XrCtx* ctx, XrSpace space, XrPosef screen, float widt
         ctx->videoProjTimerSlot = 1 - ctx->videoProjTimerSlot;
     }
 
-    // Unbound, since the warp draws into it next
+    // Unbound, since the warp draws into these next
     glBindTexture(GL_TEXTURE_2D, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 

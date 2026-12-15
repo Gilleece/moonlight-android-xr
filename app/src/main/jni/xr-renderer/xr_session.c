@@ -806,7 +806,7 @@ static void destroyCtx(JNIEnv* env, XrCtx* ctx) {
     // And the stereo picture's projection pass, which exist once its route
     // has been taken
     glDeleteFramebuffers(1, &ctx->videoProjFbo);
-    glDeleteTextures(1, &ctx->videoProjTexture);
+    glDeleteTextures(ROOM_EYES, ctx->videoProjTextures);
     if (ctx->videoProjProgram != 0) {
         glDeleteProgram(ctx->videoProjProgram);
     }
@@ -950,6 +950,8 @@ Java_com_limelight_binding_video_XrRenderer_nativeInit(JNIEnv* env, jobject thiz
     ctx->edgeFadePx = EDGE_FADE_PX;
     ctx->depthCubic = 0;
     ctx->seamInset = 1;
+    // The size the stereo picture's projection pass draws at, if it ever runs
+    ctx->videoProjScalePercent = VIDEO_PROJ_EYE_PERCENT;
     // Off until it earns its place in a blind comparison on device
     ctx->depthSharp = 0.0f;
     // Starts where the preference left it, and the panel can change it live

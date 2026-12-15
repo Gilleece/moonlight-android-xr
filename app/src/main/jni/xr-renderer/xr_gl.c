@@ -282,6 +282,8 @@ int initGl(XrCtx* ctx) {
                                                                   : ROOM_ANISOTROPY_MAX;
         }
     }
+    // Kept for the stereo picture's projection route, which caps it its own way
+    ctx->anisotropyMost = anisoMost > 1.0f ? anisoMost : 1.0f;
     LOGEV("room atlas support: ASTC LDR %s, anisotropy %.0f of %.0f",
           ctx->astcSupported ? "yes" : "no", ctx->roomAnisotropy, anisoMost);
 
@@ -377,6 +379,19 @@ static void runOffsetSearch(XrCtx* ctx, float separation) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
+// Where one eye goes in what the warp is drawing into, as its left edge: its
+// half of the video swapchain, or on the projection route a texture of its
+// own, attached here, so the mip chain built from it never reaches the other
+// eye
+static int warpEyeLeft(XrCtx* ctx, int toProjection, int eye) {
+    if (!toProjection) {
+        return eye * ctx->videoWidth;
+    }
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                           ctx->videoProjTextures[eye], 0);
+    return 0;
+}
+
 void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
     // Picks up whatever the stage thread most recently finished, once per
     // frame and before anything below samples a depth slot. The acquire is
@@ -469,7 +484,7 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
 
     glBindFramebuffer(GL_FRAMEBUFFER, ctx->fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                           toProjection ? ctx->videoProjTexture
+                           toProjection ? ctx->videoProjTextures[0]
                                         : ctx->swapchainImages[imageIndex].image, 0);
 
     if (ctx->srgbWriteControl) {
@@ -539,7 +554,7 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
     }
 
     for (int eye = 0; eye < eyes; eye++) {
-        glViewport(eye * ctx->videoWidth, 0, ctx->videoWidth, ctx->videoHeight);
+        glViewport(warpEyeLeft(ctx, toProjection, eye), 0, ctx->videoWidth, ctx->videoHeight);
         float disparity = 0.0f;
         if (eyes == 2 && ctx->stereoMode != DEPTH_MODE_EYETEST) {
             disparity = (eye == 0) ? separation : -separation;
@@ -571,7 +586,13 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
         int rowWidth = ctx->videoWidth * eyes;
         unsigned char* row = malloc((size_t)rowWidth * 4);
         if (row != NULL) {
-            glReadPixels(0, ctx->videoHeight / 2, rowWidth, 1, GL_RGBA, GL_UNSIGNED_BYTE, row);
+            // A half at a time, since on the projection route each is a
+            // texture of its own
+            for (int half = 0; half < eyes; half++) {
+                glReadPixels(warpEyeLeft(ctx, toProjection, half), ctx->videoHeight / 2,
+                             ctx->videoWidth, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                             row + (size_t)half * ctx->videoWidth * 4);
+            }
             for (int half = 0; half < eyes; half++) {
                 long sum = 0, count = 0;
                 for (int x = 0; x < ctx->videoWidth; x++) {
@@ -598,8 +619,8 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
     if (ctx->captureRequested) {
         if (captureBuf != NULL) {
             for (int eye = 0; eye < eyes; eye++) {
-                glReadPixels(eye * ctx->videoWidth, 0, ctx->videoWidth, ctx->videoHeight,
-                             GL_RGBA, GL_UNSIGNED_BYTE, captureBuf);
+                glReadPixels(warpEyeLeft(ctx, toProjection, eye), 0, ctx->videoWidth,
+                             ctx->videoHeight, GL_RGBA, GL_UNSIGNED_BYTE, captureBuf);
                 writeCapture(ctx, eye == 0 ? "left" : "right", captureBuf, captureBytes);
             }
             free(captureBuf);
@@ -637,6 +658,11 @@ void renderVideoFrame(XrCtx* ctx, const float* texMatrix, float separation) {
     if (!toProjection) {
         XrSwapchainImageReleaseInfo releaseInfo = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
         xrReleaseSwapchainImage(ctx->swapchain, &releaseInfo);
+    }
+    else {
+        // Inside the warp's query window, so what the chain costs shows in
+        // the warp's GPU time
+        videoProjMipmaps(ctx);
     }
     // What the layers show from here on
     ctx->drawnEyes = eyes;
