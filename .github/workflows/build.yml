@@ -1,10 +1,7 @@
 name: Build
 
 on:
-  push:
-    branches: [master]
-    tags: ['v*']
-  pull_request:
+  workflow_dispatch:
 
 # Read only, apart from the release job below
 permissions:
@@ -44,10 +41,8 @@ jobs:
       - name: Translations
         run: python3 tools/check_strings.py
 
-      # A tag build signs the release APK with the keystore held in the
-      # repository secrets, which only this step can see. Without them it
-      # still builds and publishes the unsigned APK, which has to be signed by
-      # hand the way the README describes.
+      # A manual run on a version tag can sign the APK. Without a signing
+      # key, the unsigned APK stays a workflow artifact.
       - name: Signing key
         id: sign
         if: startsWith(github.ref, 'refs/tags/v')
@@ -84,10 +79,7 @@ jobs:
           path: app/build/reports/lint-results-nonRootRelease.html
           if-no-files-found: ignore
 
-  # The one job that can write to the repository, and all it runs is the
-  # release action on the APK the build job made. Only a signed APK is
-  # attached: an unsigned one cannot install over the signed app, so a tag
-  # pushed without the secrets leaves the release's files to the owner.
+  # Only a manual run on a version tag with a signed APK can publish a release.
   release:
     if: startsWith(github.ref, 'refs/tags/v') && needs.build.outputs.signed == 'true'
     needs: build

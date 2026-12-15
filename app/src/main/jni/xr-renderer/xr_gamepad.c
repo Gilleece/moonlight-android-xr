@@ -4,7 +4,7 @@
 #include "xr_gamepad.h"
 
 int secondaryButtons(const PadHand* hand, int previous) {
-    int buttons = !!hand->lower | (!!hand->upper << 1) | (!!hand->stickClick << 3);
+    int buttons = (!!hand->lower) | (!!hand->upper << 1) | (!!hand->stickClick << 3);
     float axes[] = { hand->trigger, hand->stickY, -hand->stickY, -hand->stickX, hand->stickX };
     const int bits[] = { 4, 16, 32, 64, 128 };
     for (int i = 0; i < 5; i++) {

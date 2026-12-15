@@ -773,10 +773,14 @@ surround:
     make -C app/src/test/cpp test
     ./gradlew testNonRootDebugUnitTest
 
-The workflow in `.github/workflows/build.yml` runs both and `tools/check_strings.py`, which checks
-every translation's keys and placeholders, then lint and a debug and a release build, on every
-push. A tag starting with `v` also publishes the release APK, signed when the repository has
-`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` and `KEY_ALIAS` secrets and unsigned otherwise.
+GitHub builds run only when you choose **Actions → Build → Run workflow**. Select
+`master` to run both test suites, check translations with `tools/check_strings.py`,
+run lint and build the debug and release APKs. Pushes, tags and pull requests
+do not start builds automatically.
+
+A manual run targeting a `v*` tag can publish a signed APK to that tag's GitHub
+release. Signing uses the `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` and `KEY_ALIAS`
+repository secrets. Unsigned APKs remain workflow artifacts.
 
 ### Report collector
 
